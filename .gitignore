@@ -1,0 +1,17 @@
+__pycache__/
+*.egg-info/
+.DS_Store
+workspace/
+.env
+.env.*
+!.env.example
+*.local.env
+.venv
+.pytest_cache/
+*.pyc
+outputs/
+logs/
+wandb/
+*.parquet
+*.pt
+*.safetensors

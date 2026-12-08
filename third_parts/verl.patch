@@ -1,0 +1,1662 @@
+diff --git a/tests/utils/tokenizer/test_mm_processor_kwargs_config.py b/tests/utils/tokenizer/test_mm_processor_kwargs_config.py
+new file mode 100644
+index 00000000..453f6f7d
+--- /dev/null
++++ b/tests/utils/tokenizer/test_mm_processor_kwargs_config.py
+@@ -0,0 +1,237 @@
++# Copyright 2026 SAMTok-v2 Authors
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""CPU regressions for OmegaConf kwargs at multimodal processor boundaries."""
++
++from copy import deepcopy
++from types import SimpleNamespace
++from unittest.mock import Mock
++
++import pytest
++import torch
++from omegaconf import DictConfig, ListConfig, OmegaConf
++from PIL import Image
++
++from verl.utils.tokenizer import build_multimodal_processor_inputs, normalize_mm_processor_kwargs
++
++
++def _data_config():
++    return OmegaConf.create(
++        {
++            "min_pixels": 4096,
++            "max_pixels": 2097152,
++            "continuous_token": {"enable": False},
++            "mm_processor_kwargs": {
++                "size": {"shortest_edge": "${...min_pixels}", "longest_edge": "${...max_pixels}"},
++                "return_tensors": "pt",
++            },
++        }
++    )
++
++
++def test_nested_omegaconf_size_and_interpolation_are_resolved_without_mutation():
++    config = _data_config()
++    config.mm_processor_kwargs.scales = ["${min_pixels}", {"size": "${mm_processor_kwargs.size}"}]
++    before = OmegaConf.to_container(config, resolve=False)
++
++    result = normalize_mm_processor_kwargs(config.mm_processor_kwargs)
++
++    assert type(result) is dict
++    assert type(result["size"]) is dict
++    assert type(result["scales"]) is list
++    assert type(result["scales"][1]) is dict
++    assert type(result["scales"][1]["size"]) is dict
++    assert result["size"] == {"shortest_edge": 4096, "longest_edge": 2097152}
++    assert result["scales"] == [4096, {"size": result["size"]}]
++    result["size"]["shortest_edge"] = 1
++    result["scales"].append(2)
++    assert OmegaConf.to_container(config, resolve=False) == before
++
++
++def test_plain_outer_dict_with_nested_configs_retains_interpolation_context():
++    config = _data_config()
++    config.mm_processor_kwargs.scales = ["${max_pixels}", {"limit": "${min_pixels}"}]
++    source = {"size": config.mm_processor_kwargs.size, "nested": [{"scales": config.mm_processor_kwargs.scales}]}
++
++    result = normalize_mm_processor_kwargs(source)
++
++    assert type(result["size"]) is dict
++    assert type(result["nested"][0]["scales"]) is list
++    assert result == {
++        "size": {"shortest_edge": 4096, "longest_edge": 2097152},
++        "nested": [{"scales": [2097152, {"limit": 4096}]}],
++    }
++    result["nested"][0]["scales"][1]["limit"] = 0
++    assert isinstance(source["size"], DictConfig)
++    assert isinstance(source["nested"][0]["scales"], ListConfig)
++    assert config.mm_processor_kwargs.scales[1].limit == 4096
++
++
++def test_ordinary_kwargs_and_tuple_structure_are_preserved_without_aliasing():
++    source = {
++        "padding": "longest",
++        "do_resize": False,
++        "return_tensors": "np",
++        "image_mean": (0.1, 0.2, 0.3),
++        "custom": ({"values": [1, None, True]},),
++    }
++    before = deepcopy(source)
++
++    result = normalize_mm_processor_kwargs(source)
++
++    assert result == source
++    assert type(result["image_mean"]) is tuple
++    assert type(result["custom"]) is tuple
++    result["custom"][0]["values"].append(4)
++    assert source == before
++
++
++def test_tensor_and_pil_leaves_keep_identity_in_plain_and_omegaconf_containers():
++    tensor = torch.arange(3, device="cpu")
++    image = Image.new("RGB", (2, 2))
++    objects = OmegaConf.create({"tensor": tensor, "images": [image]}, flags={"allow_objects": True})
++    source = {"objects": objects, "pair": (tensor, image)}
++
++    result = normalize_mm_processor_kwargs(source)
++
++    assert result["objects"]["tensor"] is tensor
++    assert result["objects"]["images"][0] is image
++    assert result["pair"][0] is tensor
++    assert result["pair"][1] is image
++    assert objects.tensor is tensor
++    assert objects.images[0] is image
++
++
++@pytest.mark.parametrize("source", [None, {}, OmegaConf.create({})])
++def test_missing_or_empty_kwargs(source):
++    assert normalize_mm_processor_kwargs(source) == {}
++
++
++@pytest.mark.parametrize("plain_outer", [False, True])
++def test_processor_receives_real_size_dict_and_cannot_mutate_source(plain_outer):
++    config = _data_config()
++    before = OmegaConf.to_container(config, resolve=False)
++    source = dict(config.mm_processor_kwargs) if plain_outer else config.mm_processor_kwargs
++    image = Image.new("RGB", (64, 64))
++
++    def strict_processor(**kwargs):
++        # Match Transformers 5's strict nested size validation.
++        assert type(kwargs["size"]) is dict
++        assert kwargs["size"] == {"shortest_edge": 4096, "longest_edge": 2097152}
++        assert kwargs["images"][0] is image
++        assert kwargs["text"] == ["describe"]
++        assert kwargs["return_tensors"] == "pt"
++        kwargs["size"]["shortest_edge"] = 1
++        return {"input_ids": [[1, 2, 3]]}
++
++    result = build_multimodal_processor_inputs(
++        strict_processor, text=["describe"], images=[image], mm_processor_kwargs=source
++    )
++
++    assert result == {"input_ids": [[1, 2, 3]]}
++    assert OmegaConf.to_container(config, resolve=False) == before
++
++
++def test_processor_audio_video_defaults_preserve_explicit_ordinary_kwargs():
++    processor = Mock(feature_extractor=SimpleNamespace(sampling_rate=16000))
++    source = {"return_tensors": "np", "sampling_rate": 8000, "do_sample_frames": True}
++    before = source.copy()
++    frames = torch.zeros((1, 3, 2, 2), device="cpu")
++    metadata = {"fps": 1.0}
++    audio = torch.zeros(8, device="cpu")
++
++    build_multimodal_processor_inputs(
++        processor, text=["describe"], videos=[(frames, metadata)], audio=[audio], mm_processor_kwargs=source
++    )
++
++    received = processor.call_args.kwargs
++    assert received["return_tensors"] == "np"
++    assert received["sampling_rate"] == 8000
++    assert received["do_sample_frames"] is True
++    assert received["videos"][0] is frames
++    assert received["video_metadata"] == [metadata]
++    assert received["audio"][0] is audio
++    assert source == before
++
++
++def test_dataset_initializes_plain_kwargs_before_loading_or_filtering(monkeypatch):
++    from verl.utils.dataset.rl_dataset import RLHFDataset
++
++    config = _data_config()
++    before = OmegaConf.to_container(config, resolve=False)
++    monkeypatch.setattr(RLHFDataset, "_download", lambda self: None)
++
++    def read_and_filter(dataset):
++        assert type(dataset.mm_processor_kwargs["size"]) is dict
++        assert dataset.mm_processor_kwargs["size"]["shortest_edge"] == 4096
++
++    monkeypatch.setattr(RLHFDataset, "_read_files_and_tokenize", read_and_filter)
++    dataset = RLHFDataset([], tokenizer=None, config=config)
++    dataset.mm_processor_kwargs["size"]["shortest_edge"] = 1
++    assert OmegaConf.to_container(config, resolve=False) == before
++
++
++def test_agent_loop_initializes_plain_kwargs_and_returns_independent_copies(monkeypatch):
++    from verl.experimental.agent_loop import agent_loop
++
++    class Loop(agent_loop.AgentLoopBase):
++        async def run(self, sampling_params, **kwargs):
++            raise NotImplementedError
++
++    config = _data_config()
++    trainer_config = OmegaConf.create({"actor_rollout_ref": {"rollout": {}}})
++    processor = SimpleNamespace(feature_extractor=SimpleNamespace(sampling_rate=16000))
++    monkeypatch.setattr(agent_loop, "initialize_system_prompt", lambda *args, **kwargs: None)
++    monkeypatch.setattr(agent_loop, "initialize_turn_separator", lambda *args, **kwargs: [])
++    monkeypatch.setattr(agent_loop, "get_event_loop", lambda: None)
++    loop = Loop(
++        agent_loop.DictConfigWrap(trainer_config), None, None, processor, None, agent_loop.DictConfigWrap(config)
++    )
++
++    assert type(loop.mm_processor_kwargs["size"]) is dict
++    result = loop._get_mm_processor_kwargs(audio_data=[])
++    assert result["sampling_rate"] == 16000
++    result["size"]["shortest_edge"] = 1
++    assert loop.mm_processor_kwargs["size"]["shortest_edge"] == 4096
++    assert "sampling_rate" not in loop.mm_processor_kwargs
++    assert config.mm_processor_kwargs.size.shortest_edge == 4096
++
++
++def test_agent_worker_initializes_plain_kwargs_for_generation_scoring_and_transport(monkeypatch):
++    from verl.experimental.agent_loop import agent_loop
++
++    config = OmegaConf.create({"actor_rollout_ref": {"rollout": {}, "model": {}}, "distillation": {}})
++    config.data = _data_config()
++    processor = SimpleNamespace(feature_extractor=SimpleNamespace(sampling_rate=16000))
++    model = Mock(tokenizer=None, processor=processor)
++    model.get.return_value = None
++    rollout = SimpleNamespace(
++        multi_turn=SimpleNamespace(tool_config_path=None, function_tool_path=None),
++        agent=SimpleNamespace(agent_loop_config_path=None),
++        trace=Mock(project_name="test", experiment_name="test"),
++    )
++    monkeypatch.setattr(agent_loop, "omega_conf_to_dataclass", Mock(side_effect=[rollout, model]))
++    monkeypatch.setattr(agent_loop, "is_distillation_enabled", lambda config: False)
++    monkeypatch.setattr(agent_loop, "load_all_tools", lambda **kwargs: [])
++    monkeypatch.setattr(agent_loop.RolloutTraceConfig, "init", Mock())
++    worker = agent_loop.AgentLoopWorker(config, llm_client=None)
++
++    assert type(worker.mm_processor_kwargs["size"]) is dict
++    result = worker._get_mm_processor_kwargs(audio_data=[])
++    assert type(result["size"]) is dict
++    assert result["sampling_rate"] == 16000
++    result["size"]["shortest_edge"] = 1
++    assert worker.mm_processor_kwargs["size"]["shortest_edge"] == 4096
++    assert "sampling_rate" not in worker.mm_processor_kwargs
++    assert config.data.mm_processor_kwargs.size.shortest_edge == 4096
+diff --git a/verl/checkpoint_engine/base.py b/verl/checkpoint_engine/base.py
+index 3c0d2302..21a2f25a 100644
+--- a/verl/checkpoint_engine/base.py
++++ b/verl/checkpoint_engine/base.py
+@@ -297,7 +297,16 @@ class CheckpointEngineWorker(Worker):
+         *args,
+         **kwargs,
+     ) -> None:
+-        super().__init__()
++        # Forward the base Worker's rank/env kwargs. Under the no-runtime-env
++        # launcher (VERL_DISABLE_RAY_RUNTIME_ENV=1), RayWorkerGroup passes
++        # WORLD_SIZE/RANK/MASTER_ADDR/... via `extra_env_vars` as a constructor
++        # kwarg instead of Ray's runtime_env. A bare super().__init__() would
++        # drop them and Worker.__init__ would KeyError on os.environ["WORLD_SIZE"].
++        worker_init_kwargs = {}
++        for k in ("cuda_visible_devices", "extra_env_vars"):
++            if k in kwargs:
++                worker_init_kwargs[k] = kwargs.pop(k)
++        super().__init__(**worker_init_kwargs)
+         self.rollout_config = rollout_config
+         self.model_config = model_config
+ 
+diff --git a/verl/experimental/agent_loop/agent_loop.py b/verl/experimental/agent_loop/agent_loop.py
+index 1bd98610..092675ce 100644
+--- a/verl/experimental/agent_loop/agent_loop.py
++++ b/verl/experimental/agent_loop/agent_loop.py
+@@ -62,6 +62,7 @@ from verl.utils.skip import SkipManager
+ from verl.utils.tokenizer import (
+     build_multimodal_processor_inputs,
+     get_processor_token_id,
++    normalize_mm_processor_kwargs,
+     normalize_token_ids,
+ )
+ from verl.utils.tokenizer.chat_template import apply_chat_template, initialize_system_prompt, initialize_turn_separator
+@@ -224,7 +225,7 @@ class AgentLoopBase(ABC):
+         self.dataset_cls = dataset_cls
+         self.data_config = data_config.config
+         self.apply_chat_template_kwargs = self.data_config.get("apply_chat_template_kwargs", {})
+-        self.mm_processor_kwargs = self.data_config.get("mm_processor_kwargs", {})
++        self.mm_processor_kwargs = normalize_mm_processor_kwargs(self.data_config.get("mm_processor_kwargs", {}))
+         self.continuous_token_builder = None
+         self.enable_continuous_token = False
+         continuous_token_config = self.data_config.continuous_token
+@@ -256,7 +257,7 @@ class AgentLoopBase(ABC):
+         self.loop = get_event_loop()
+ 
+     def _get_mm_processor_kwargs(self, audio_data: Optional[list[Any]] = None) -> dict[str, Any]:
+-        mm_processor_kwargs = dict(self.mm_processor_kwargs or {})
++        mm_processor_kwargs = normalize_mm_processor_kwargs(self.mm_processor_kwargs)
+         if audio_data is not None and "sampling_rate" not in mm_processor_kwargs:
+             sampling_rate = getattr(getattr(self.processor, "feature_extractor", None), "sampling_rate", None)
+             if sampling_rate is not None:
+@@ -513,7 +514,7 @@ class AgentLoopWorker:
+         self.dataset_cls = get_dataset_class(config.data)
+         self.tokenizer = self.model_config.tokenizer
+         self.processor = self.model_config.processor
+-        self.mm_processor_kwargs = config.data.get("mm_processor_kwargs", {})
++        self.mm_processor_kwargs = normalize_mm_processor_kwargs(config.data.get("mm_processor_kwargs", {}))
+ 
+         # Online policy distillation
+         self.distillation_enabled = is_distillation_enabled(config.distillation)
+@@ -557,7 +558,7 @@ class AgentLoopWorker:
+ 
+     def _get_mm_processor_kwargs(self, audio_data: Optional[list[Any]] = None) -> dict[str, Any]:
+         """Return multimodal processor kwargs with audio sampling-rate defaults."""
+-        mm_processor_kwargs = dict(self.mm_processor_kwargs or {})
++        mm_processor_kwargs = normalize_mm_processor_kwargs(self.mm_processor_kwargs)
+         if audio_data is not None and "sampling_rate" not in mm_processor_kwargs:
+             sampling_rate = getattr(getattr(self.processor, "feature_extractor", None), "sampling_rate", None)
+             if sampling_rate is not None:
+@@ -1019,12 +1020,26 @@ class AgentLoopWorker:
+                 if routing_value is not None:
+                     # Non-tensor batch values arrive as 0-d numpy objects / arrays; normalize to Python.
+                     routing_key = routing_value.item() if hasattr(routing_value, "item") else routing_value
++            sequence_ids = prompt_ids + response_ids
++            teacher_prefix_length = len(prompt_ids)
++            adapter_module = os.environ.get('VERL_TEACHER_PROMPT_ADAPTER')
++            if adapter_module:
++                import importlib
++                adapter = importlib.import_module(adapter_module)
++                sequence_ids, teacher_prefix_length = adapter.teacher_sequence(
++                    self, output, prompt_ids, response_ids, sample_kwargs or {}
++                )
+             teacher_ids, teacher_logprobs = await self.teacher_server_manager.compute_teacher_logprobs_single(
+-                sequence_ids=prompt_ids + response_ids,
++                sequence_ids=sequence_ids,
+                 multi_modal_data=output.multi_modal_data,
+                 mm_processor_kwargs=output.mm_processor_kwargs,
+                 routing_key=routing_key,
+             )
++            if adapter_module and sequence_ids != prompt_ids + response_ids:
++                teacher_ids, teacher_logprobs = adapter.align_teacher_response(
++                    teacher_ids, teacher_logprobs, len(prompt_ids),
++                    teacher_prefix_length, len(response_ids),
++                )
+             output.extra_fields["teacher_ids"] = teacher_ids
+             output.extra_fields["teacher_logprobs"] = teacher_logprobs
+ 
+diff --git a/verl/models/transformers/qwen3_5.py b/verl/models/transformers/qwen3_5.py
+index 3217ac5e..c560bb1c 100644
+--- a/verl/models/transformers/qwen3_5.py
++++ b/verl/models/transformers/qwen3_5.py
+@@ -350,7 +350,12 @@ def qwen3_5_decoder_layer_forward(
+ 
+     hidden_states = self.input_layernorm(hidden_states)
+ 
+-    if self.layer_type == "linear_attention":
++    # HF renamed this attribute from ``layer_type`` to ``block_type`` across
++    # transformers versions; accept either so the monkey-patched forward stays
++    # version-tolerant. A wrong/absent name must fail loudly rather than fall
++    # through both branches and silently return un-mixed hidden states.
++    block_type = getattr(self, "block_type", None) or getattr(self, "layer_type", None)
++    if block_type == "linear_attention":
+         hidden_states = self.linear_attn(
+             hidden_states=hidden_states,
+             cache_params=past_key_values,
+@@ -358,7 +363,7 @@ def qwen3_5_decoder_layer_forward(
+             cu_seqlens=cu_seqlens,
+             cu_seqlens_cpu=cu_seqlens_cpu,
+         )
+-    elif self.layer_type == "full_attention":
++    elif block_type == "full_attention":
+         hidden_states, _ = self.self_attn(
+             hidden_states=hidden_states,
+             attention_mask=attention_mask,
+@@ -367,6 +372,11 @@ def qwen3_5_decoder_layer_forward(
+             position_embeddings=position_embeddings,
+             **kwargs,
+         )
++    else:
++        raise ValueError(
++            f"Unknown Qwen3.5 decoder block_type={block_type!r} "
++            "(expected 'linear_attention' or 'full_attention')."
++        )
+ 
+     hidden_states = residual + hidden_states
+ 
+diff --git a/verl/single_controller/base/worker.py b/verl/single_controller/base/worker.py
+index afa3c4e4..32c5e9eb 100644
+--- a/verl/single_controller/base/worker.py
++++ b/verl/single_controller/base/worker.py
+@@ -178,17 +178,25 @@ class Worker(WorkerHelper):
+             get_visible_devices_keyword().upper(),
+         ]
+ 
+-    def __init__(self, cuda_visible_devices=None) -> None:
++    def __init__(self, cuda_visible_devices=None, extra_env_vars=None) -> None:
+         """Initialize the worker with environment settings and device configuration.
+ 
+         Args:
+             cuda_visible_devices (str, optional):
+                 CUDA visible devices configuration. Defaults to None.
++            extra_env_vars (dict, optional):
++                Extra environment variables to inject before worker bootstrap.
++                This is used by the no-runtime-env launcher path to avoid Ray
++                runtime_env setup while still providing per-actor rank metadata.
+         """
+         # construct a meta from environment variable. Note that the import must be inside the class because
+         # it is executed remotely
+         import os
+ 
++        if extra_env_vars:
++            for key, value in extra_env_vars.items():
++                os.environ[str(key)] = str(value)
++
+         self._setup_env_cuda_visible_devices()
+ 
+         world_size = int(os.environ["WORLD_SIZE"])
+diff --git a/verl/single_controller/ray/base.py b/verl/single_controller/ray/base.py
+index bb6a6043..f9ac8ded 100644
+--- a/verl/single_controller/ray/base.py
++++ b/verl/single_controller/ray/base.py
+@@ -374,6 +374,7 @@ class RayClassWithInitArgs(ClassWithInitArgs):
+         num_gpus=1,
+         sharing_with=None,
+         device_name="cuda",
++        init_kwargs: Optional[dict] = None,
+     ) -> Any:
+         """Create and return a Ray actor with the configured options.
+ 
+@@ -392,7 +393,12 @@ class RayClassWithInitArgs(ClassWithInitArgs):
+             target_node_id = ray.get(sharing_with.get_node_id.remote())
+             visible_devices = ray.get(sharing_with.get_cuda_visible_devices.remote())
+             options = {"scheduling_strategy": NodeAffinitySchedulingStrategy(node_id=target_node_id, soft=False)}
+-            return self.cls.options(**options).remote(*self.args, cuda_visible_devices=visible_devices, **self.kwargs)
++            remote_kwargs = dict(self.kwargs)
++            if init_kwargs:
++                remote_kwargs.update(init_kwargs)
++            return self.cls.options(**options).remote(
++                *self.args, cuda_visible_devices=visible_devices, **remote_kwargs
++            )
+ 
+         options = {
+             "scheduling_strategy": PlacementGroupSchedulingStrategy(
+@@ -412,7 +418,10 @@ class RayClassWithInitArgs(ClassWithInitArgs):
+         # print("cls:", self.cls)
+         # print("args: ", self.args)
+         # print("kwargs: ", self.kwargs)
+-        return self.cls.options(**options).remote(*self.args, **self.kwargs)
++        remote_kwargs = dict(self.kwargs)
++        if init_kwargs:
++            remote_kwargs.update(init_kwargs)
++        return self.cls.options(**options).remote(*self.args, **remote_kwargs)
+ 
+ 
+ class RayWorkerGroup(WorkerGroup):
+@@ -655,7 +664,14 @@ class RayWorkerGroup(WorkerGroup):
+         cia_name = match.group(1) if match else cia_name  # "ActorClass(Obj)" -> "Obj"
+         name = f"{self.name_prefix}{cia_name}_{pg_idx}:{local_rank}"  # e.g. Worker_2:5
+ 
+-        if self.profile_steps and self.device_name == "cuda":
++        disable_runtime_env = os.environ.get("VERL_DISABLE_RAY_RUNTIME_ENV", "0") == "1"
++        worker_init_kwargs = {}
++        if disable_runtime_env:
++            worker_init_kwargs["extra_env_vars"] = env_vars
++            if self.profile_steps and self.device_name == "cuda":
++                logger.warning("Nsight profiling is disabled because VERL_DISABLE_RAY_RUNTIME_ENV=1")
++            ray_cls_with_init.update_options({"name": name})
++        elif self.profile_steps and self.device_name == "cuda":
+             ray_cls_with_init.update_options(
+                 {
+                     "runtime_env": {
+@@ -678,6 +694,7 @@ class RayWorkerGroup(WorkerGroup):
+             use_gpu=self.use_gpu,
+             num_gpus=num_gpus,
+             device_name=self.device_name,
++            init_kwargs=worker_init_kwargs,
+         )
+         self._workers.append(worker)
+         self._worker_names.append(name)
+@@ -1006,8 +1023,8 @@ def create_colocated_worker_cls(class_dict: dict[str, RayClassWithInitArgs]):
+ 
+     # TODO: create a class with customizable name
+     class WorkerDict(worker_cls):
+-        def __init__(self):
+-            super().__init__()
++        def __init__(self, *args, **kwargs):
++            super().__init__(*args, **kwargs)
+             self.worker_dict = {}
+             for key, user_defined_cls in cls_dict.items():
+                 user_defined_cls = _unwrap_ray_remote(user_defined_cls)
+diff --git a/verl/trainer/distillation/losses.py b/verl/trainer/distillation/losses.py
+index 3467e59e..1a0eece4 100644
+--- a/verl/trainer/distillation/losses.py
++++ b/verl/trainer/distillation/losses.py
+@@ -15,7 +15,11 @@
+ from dataclasses import dataclass, field
+ from typing import Any, Callable, Optional
+ 
++import logging
++import os
++
+ import torch
++import torch.distributed as dist
+ from tensordict import TensorDict
+ 
+ from verl.base_config import BaseConfig
+@@ -25,6 +29,9 @@ from verl.workers.config import ActorConfig, DistillationConfig, DistillationLos
+ from verl.workers.utils.losses import ppo_loss
+ from verl.workers.utils.padding import no_padding_2_padding
+ 
++logger = logging.getLogger(__name__)
++logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
++
+ DistillationLossFn = Callable[
+     [
+         ActorConfig,  # actor_config
+@@ -136,7 +143,7 @@ def compute_topk_loss(
+     """
+     match config.strategy:
+         # VeOmni uses FSDP2 internally, so its loss computation is identical to FSDP.
+-        case "fsdp" | "veomni":
++        case "fsdp" | "fsdp2" | "veomni":
+             import verl.trainer.distillation.fsdp.losses as fsdp_losses
+ 
+             distillation_loss_fn = fsdp_losses.compute_forward_kl_topk
+@@ -206,7 +213,9 @@ def distillation_ppo_loss(
+ 
+     # Called as final policy loss
+     distillation_loss_config = distillation_config.distillation_loss
+-    distill_loss, distill_metrics = distillation_loss(config, distillation_config, model_output, data)
++    distill_loss, distill_metrics = distillation_loss(
++        config, distillation_config, model_output, data, dp_group=dp_group
++    )
+     if not distillation_loss_config.use_task_rewards and not distillation_loss_config.use_policy_gradient:
+         # no need to compute policy loss
+         policy_loss = 0.0
+@@ -227,11 +236,237 @@ def distillation_ppo_loss(
+     return policy_loss, policy_metrics
+ 
+ 
++def _read_domain_labels(data: TensorDict, domain_key: str, batch_size: int) -> Optional[list]:
++    """Read per-sample domain labels (e.g. data_source) from the micro-batch.
++
++    The labels survive into the training TensorDict as a NonTensorStack (see
++    ``DataProto.to_tensordict``). Returns a python list of length ``batch_size``
++    or None if the key is absent / malformed.
++
++    WARNING: the cross-domain balanced path runs collectives (all_gather_object
++    + all_reduce) that MUST fire on every DP rank in lock-step. If this returns
++    None on some ranks but not others (missing/short label column on only some
++    ranks), those ranks skip the collectives and the job DEADLOCKS. A None here
++    should therefore be a globally-consistent, config-level condition, not a
++    per-rank data accident -- so we log loudly instead of failing silently.
++    """
++    if domain_key not in data.keys():
++        logger.error(
++            "domain_weights is set but domain_key=%r is absent from the micro-batch "
++            "(keys=%s). Falling back to the unbalanced path on THIS rank; if other "
++            "ranks still have the key, the balanced-path collectives will deadlock.",
++            domain_key,
++            list(data.keys()),
++        )
++        return None
++    col = data.get(domain_key)
++    if hasattr(col, "tolist"):
++        labels = col.tolist()
++    else:
++        labels = [col[i] for i in range(batch_size)]
++    if len(labels) != batch_size:
++        logger.error(
++            "domain label column %r length %d != batch_size %d; falling back to the "
++            "unbalanced path on THIS rank (deadlock risk if other ranks differ).",
++            domain_key,
++            len(labels),
++            batch_size,
++        )
++        return None
++    return labels
++
++
++def _domain_balanced_agg(
++    loss_mat: torch.Tensor,
++    loss_mask: torch.Tensor,
++    labels: list,
++    domain_weights: dict,
++    dp_group=None,
++    dp_size: int = 1,
++    match_token_mean_scale: bool = False,
++) -> tuple[torch.Tensor, dict[str, Any]]:
++    """Aggregate ``loss_mat`` with per-domain token-mean normalization.
++
++    For each domain d present in the *global* batch:
++        L_d = (sum over that domain's tokens of loss) / (global token count of d)
++    which is a true per-domain token-mean, invariant to how many tokens that
++    domain happens to have. The final loss is a weighted average:
++        L = sum_d w_d * L_d / Z
++    with weights defaulting to 1.0 for domains absent from ``domain_weights``.
++
++    Normalization uses global (DP-all-reduced) per-domain token counts so the
++    result is invariant to FSDP data-parallel sharding, matching ``agg_loss``.
++
++    Scale (see ``DistillationLossConfig.domain_balance_match_token_mean_scale``):
++      - ``match_token_mean_scale=False`` (default / legacy): ``Z = sum_d w_d``
++        and no ``dp_size`` factor. Preserves numerical continuity with runs made
++        before the flag existed.
++      - ``match_token_mean_scale=True``: ``Z = sum_d w_d / N_present`` (i.e. the
++        weighted average is scaled back up by the number of present domains) and
++        the result is multiplied by ``dp_size`` to cancel FSDP's gradient
++        averaging -- reproducing ``agg_loss('token-mean')`` for a single domain.
++
++    Returns the scalar loss and a dict of per-domain diagnostic metrics.
++    """
++    device = loss_mat.device
++    # Local per-domain masked-sum and token-count.
++    local_domains = sorted(set(labels))
++    # Build one-hot-ish per-domain masks and reduce.
++    row_mask = loss_mask.to(loss_mat.dtype)
++    local_sum: dict[str, torch.Tensor] = {}
++    local_cnt: dict[str, torch.Tensor] = {}
++    for d in local_domains:
++        rows = torch.tensor([i for i, lab in enumerate(labels) if lab == d], device=device, dtype=torch.long)
++        dmask = row_mask[rows]
++        dloss = loss_mat[rows]
++        local_sum[d] = (dloss * dmask).sum()
++        local_cnt[d] = dmask.sum()
++
++    # Union of domains across DP ranks so every rank aggregates the same set.
++    if dist.is_available() and dist.is_initialized() and dp_group is not None:
++        gathered: list = [None] * dist.get_world_size(group=dp_group)
++        dist.all_gather_object(gathered, local_domains, group=dp_group)
++        global_domains = sorted({d for part in gathered for d in part})
++    else:
++        global_domains = local_domains
++
++    if len(global_domains) == 0:
++        return loss_mat.sum() * 0.0, {}
++
++    # Stack local sums/counts for all global domains (0 where domain absent
++    # locally) and all-reduce to global per-domain sums/counts.
++    sums = torch.stack([local_sum.get(d, torch.zeros((), device=device)) for d in global_domains])
++    cnts = torch.stack([local_cnt.get(d, torch.zeros((), device=device)) for d in global_domains])
++    if dist.is_available() and dist.is_initialized() and dp_group is not None:
++        dist.all_reduce(sums, op=dist.ReduceOp.SUM, group=dp_group)
++        dist.all_reduce(cnts, op=dist.ReduceOp.SUM, group=dp_group)
++
++    # Per-domain token-mean; skip domains with no valid tokens globally.
++    weights = torch.tensor(
++        [float(domain_weights.get(d, 1.0)) for d in global_domains], device=device, dtype=loss_mat.dtype
++    )
++    present = cnts > 0
++    weights = weights * present.to(weights.dtype)
++    weight_sum = weights.sum()
++    metrics: dict[str, Any] = {}
++    if weight_sum.item() == 0:
++        return loss_mat.sum() * 0.0, metrics
++
++    # Normalizer Z for the weighted average of per-domain token-means. Legacy
++    # path divides by sum(weights); scale-matched path divides by the *average*
++    # weight (sum(weights)/N_present) so N equally-weighted domains keep the
++    # token-mean magnitude instead of shrinking it by 1/N.
++    num_present = int(present.sum().item())
++    if match_token_mean_scale:
++        weight_norm = weight_sum / num_present
++    else:
++        weight_norm = weight_sum
++
++    # Detached global token-means feed only the scaling; gradient flows through
++    # the LOCAL masked-sum term, matching how agg_loss keeps the graph on
++    # loss_mat. We recompute the local contribution so backward is correct.
++    global_cnt_detached = cnts.detach().clamp_min(1.0)
++    loss = loss_mat.sum() * 0.0
++    # Per-domain metrics report values that are ALREADY globally reduced
++    # (all-reduced sum / count). They are re-accumulated across micro-batches by
++    # append_to_dict, so use MEAN to avoid inflating them by num_micro_batches.
++    for i, d in enumerate(global_domains):
++        if not present[i]:
++            continue
++        w = weights[i]
++        # local masked-sum keeps grad; divide by global token count of domain d.
++        local_contrib = local_sum.get(d, torch.zeros((), device=device))
++        domain_mean = local_contrib / global_cnt_detached[i]
++        loss = loss + w * domain_mean
++        # diagnostics use the fully-global mean (all-reduced sum / count).
++        metrics[f"distillation/domain_loss/{d}"] = Metric(
++            AggregationType.MEAN, (sums[i] / global_cnt_detached[i]).detach()
++        )
++        metrics[f"distillation/domain_tokens/{d}"] = Metric(AggregationType.MEAN, cnts[i].detach())
++    loss = loss / weight_norm
++    # Cancel FSDP's cross-DP gradient averaging (reduce-scatter with AVG) so the
++    # accumulated gradient equals the true global per-domain token-mean, exactly
++    # as agg_loss does with its ``* dp_size`` factor.
++    if match_token_mean_scale and dp_size > 1:
++        loss = loss * dp_size
++    return loss, metrics
++
++
++def _domain_balanced_policy_loss(
++    policy_loss_fn,
++    old_log_prob: torch.Tensor,
++    log_prob: torch.Tensor,
++    advantages: torch.Tensor,
++    response_mask: torch.Tensor,
++    config: DistillationLossConfig,
++    rollout_is_weights: Optional[torch.Tensor],
++    domain_labels: list,
++    domain_weights: dict,
++    dp_group=None,
++    dp_size: int = 1,
++) -> tuple[torch.Tensor, dict[str, Any]]:
++    """Per-domain token-mean variant of the vanilla PPO policy loss.
++
++    Recomputes the same clipped per-token surrogate as
++    ``compute_policy_loss_vanilla`` but aggregates it per data-domain (each
++    domain normalized by its own global token count) instead of a single global
++    token-mean. This is the cross-domain balancing counterpart used when
++    ``use_policy_gradient=True`` (the default MOPD path with loss_mode=k1).
++
++    Only ``policy_loss_mode='vanilla'`` is supported (enforced by
++    DistillationLossConfig.__post_init__).
++    """
++    clip_ratio = config.clip_ratio
++    clip_ratio_low = config.clip_ratio_low if config.clip_ratio_low is not None else clip_ratio
++    clip_ratio_high = config.clip_ratio_high if config.clip_ratio_high is not None else clip_ratio
++    clip_ratio_c = config.get("clip_ratio_c", 3.0) if hasattr(config, "get") else 3.0
++
++    negative_approx_kl = torch.clamp(log_prob - old_log_prob, min=-20.0, max=20.0)
++    ratio = torch.exp(negative_approx_kl)
++    from verl.utils import torch_functional as verl_F
++
++    ppo_kl = verl_F.masked_mean(-negative_approx_kl, response_mask)
++
++    pg_losses1 = -advantages * ratio
++    pg_losses2 = -advantages * torch.clamp(ratio, 1 - clip_ratio_low, 1 + clip_ratio_high)
++    clip_pg_losses1 = torch.maximum(pg_losses1, pg_losses2)
++    pg_clipfrac = verl_F.masked_mean(torch.gt(pg_losses2, pg_losses1).float(), response_mask)
++
++    pg_losses3 = -advantages * clip_ratio_c
++    clip_pg_losses2 = torch.min(pg_losses3, clip_pg_losses1)
++    pg_clipfrac_lower = verl_F.masked_mean(
++        torch.gt(clip_pg_losses1, pg_losses3) * (advantages < 0).float(), response_mask
++    )
++
++    pg_losses = torch.where(advantages < 0, clip_pg_losses2, clip_pg_losses1)
++    if rollout_is_weights is not None:
++        pg_losses = pg_losses * rollout_is_weights
++
++    pg_loss, domain_metrics = _domain_balanced_agg(
++        loss_mat=pg_losses,
++        loss_mask=response_mask,
++        labels=domain_labels,
++        domain_weights=domain_weights,
++        dp_group=dp_group,
++        dp_size=dp_size,
++        match_token_mean_scale=config.domain_balance_match_token_mean_scale,
++    )
++
++    metrics = {
++        "actor/pg_clipfrac": pg_clipfrac.detach().item(),
++        "actor/ppo_kl": ppo_kl.detach().item(),
++        "actor/pg_clipfrac_lower": pg_clipfrac_lower.detach().item(),
++    }
++    metrics.update(domain_metrics)
++    return pg_loss, metrics
++
++
+ def distillation_loss(
+     config: ActorConfig,
+     distillation_config: DistillationConfig,
+     model_output: dict,
+     data: TensorDict,
++    dp_group=None,
+ ) -> tuple[torch.Tensor, dict[str, Any]]:
+     """
+     Compute the distillation loss and related metrics.
+@@ -259,6 +494,18 @@ def distillation_loss(
+         # clamping min is for k1 loss which can be negative
+         distillation_losses = distillation_losses.clamp(min=-loss_config.loss_max_clamp, max=loss_config.loss_max_clamp)
+ 
++    # Cross-domain balancing: when domain_weights is configured, aggregate the
++    # loss per data-domain (each domain normalized by its own global token
++    # count) so response-length asymmetry across domains does not skew the
++    # per-domain gradient share. Read labels BEFORE any padding transform that
++    # only touches tensor fields (non-tensor domain labels are preserved).
++    domain_labels = None
++    if loss_config.domain_weights:
++        domain_labels = _read_domain_labels(data, loss_config.domain_key, batch_size=len(response_mask))
++    # dp_size for the scale-matched balanced path (cancels FSDP grad-averaging,
++    # mirroring agg_loss). Falls back to 1 when not populated (dp_size == 1).
++    domain_dp_size = int(config.global_batch_info.get("dp_size", 1) or 1)
++
+     if loss_config.use_policy_gradient:
+         # Use negative distillation loss as reward, as done by https://thinkingmachines.ai/blog/on-policy-distillation/.
+         policy_loss_fn = get_policy_loss_fn(loss_config.policy_loss_mode)
+@@ -271,27 +518,57 @@ def distillation_loss(
+         if response_mask.is_nested:
+             response_mask = response_mask.to_padded_tensor(False)
+         rollout_is_weights = data.get("rollout_is_weights", None)
+-        distillation_loss, pg_metrics = policy_loss_fn(
+-            old_log_prob=old_log_prob,
+-            log_prob=log_prob,
+-            advantages=-distillation_losses.detach(),
+-            response_mask=response_mask,
+-            loss_agg_mode=loss_agg_mode,
+-            config=loss_config,
+-            rollout_is_weights=rollout_is_weights,
+-        )
++        if domain_labels is not None:
++            # Compute per-token PPO losses, then aggregate per-domain instead of
++            # the default global token-mean. Reuse the policy loss fn's own
++            # per-token surrogate by requesting the raw loss matrix.
++            distillation_loss, pg_metrics = _domain_balanced_policy_loss(
++                policy_loss_fn=policy_loss_fn,
++                old_log_prob=old_log_prob,
++                log_prob=log_prob,
++                advantages=-distillation_losses.detach(),
++                response_mask=response_mask,
++                config=loss_config,
++                rollout_is_weights=rollout_is_weights,
++                domain_labels=domain_labels,
++                domain_weights=loss_config.domain_weights,
++                dp_group=dp_group,
++                dp_size=domain_dp_size,
++            )
++        else:
++            distillation_loss, pg_metrics = policy_loss_fn(
++                old_log_prob=old_log_prob,
++                log_prob=log_prob,
++                advantages=-distillation_losses.detach(),
++                response_mask=response_mask,
++                loss_agg_mode=loss_agg_mode,
++                config=loss_config,
++                rollout_is_weights=rollout_is_weights,
++            )
+         pg_metrics = {f"distillation/{k[len('actor/') :]}": v for k, v in pg_metrics.items()}
+         distillation_metrics.update(pg_metrics)
+     else:
+         # Directly backpropagate distillation loss as a supervised loss, as in https://arxiv.org/abs/2306.13649.
+         if response_mask.is_nested:
+             response_mask = response_mask.to_padded_tensor(False)
+-        distillation_loss = agg_loss(
+-            loss_mat=distillation_losses,
+-            loss_mask=response_mask,
+-            loss_agg_mode=loss_agg_mode,
+-            **config.global_batch_info,
+-        )
++        if domain_labels is not None:
++            distillation_loss, domain_metrics = _domain_balanced_agg(
++                loss_mat=distillation_losses,
++                loss_mask=response_mask,
++                labels=domain_labels,
++                domain_weights=loss_config.domain_weights,
++                dp_group=dp_group,
++                dp_size=domain_dp_size,
++                match_token_mean_scale=loss_config.domain_balance_match_token_mean_scale,
++            )
++            distillation_metrics.update(domain_metrics)
++        else:
++            distillation_loss = agg_loss(
++                loss_mat=distillation_losses,
++                loss_mask=response_mask,
++                loss_agg_mode=loss_agg_mode,
++                **config.global_batch_info,
++            )
+ 
+     return distillation_loss, distillation_metrics
+ 
+diff --git a/verl/trainer/ppo/padding_utils.py b/verl/trainer/ppo/padding_utils.py
+index 436e17bc..e5fc1e41 100644
+--- a/verl/trainer/ppo/padding_utils.py
++++ b/verl/trainer/ppo/padding_utils.py
+@@ -119,6 +119,22 @@ def construct_minimal_padding_template(
+     else:
+         template_sample.pop("routed_experts", None)
+ 
++    # Teacher distillation tensors (teacher_ids/teacher_logprobs) were cloned from the source sample at
++    # its full sequence length, but this padding template rebuilds input_ids/responses at length 2. Their
++    # length must line up 1:1 with input_ids for the no_padding<->padding reassembly, so rebuild them at
++    # the minimal length. In the v1 TQ path teacher tensors are stored per-sample as (S, 1 or K) with NO
++    # leading batch dim (see agent_loop_tq._agent_loop_postprocess), and a single-sample kv_batch_get
++    # unbinds the nested column back to (S, 1 or K). response_mask/loss_mask are all-zero so these rows
++    # never contribute to the distillation loss.
++    for teacher_key in ("teacher_ids", "teacher_logprobs"):
++        source_teacher = template_sample.get(teacher_key)
++        if isinstance(source_teacher, torch.Tensor):
++            # Keep the trailing feature dim (1 or K); rebuild the sequence dim to the minimal length.
++            feature_shape = source_teacher.shape[-1:] if source_teacher.dim() >= 2 else ()
++            template_sample[teacher_key] = torch.zeros(
++                (input_ids.size(0), *feature_shape), dtype=source_teacher.dtype
++            )
++
+     # Padding flag is deployed to protect metrics calculation (e.g. response length, score, reward).
+     template_tag.update(is_padding=True, prompt_len=1, response_len=1, seq_len=2)
+     return template_sample, template_tag
+diff --git a/verl/trainer/ppo/v1/agent_loop_tq.py b/verl/trainer/ppo/v1/agent_loop_tq.py
+index 05f56043..37823af4 100644
+--- a/verl/trainer/ppo/v1/agent_loop_tq.py
++++ b/verl/trainer/ppo/v1/agent_loop_tq.py
+@@ -169,6 +169,40 @@ class AgentLoopWorkerTQ(AgentLoopWorker):
+             sample_kwargs=kwargs,
+         )
+ 
++        # Teacher logprobs/ids come back flat with shape (S, 1) where S == len(prompt_ids)+len(response_ids)
++        # (built from the EXPANDED prompt, so it already lines up 1:1 with the unpadded input_ids).
++        # Unlike the non-TQ path (agent_loop._agent_loop_postprocess), which pads prompts/responses to
++        # FIXED rollout widths, wraps teacher tensors with a leading batch dim via _pad_teacher_outputs,
++        # and later rmpads everything through left_right_2_no_padding, the TQ store below (see loop at
++        # ~line 210) keeps every per-sample field at its RAW length WITHOUT a leading batch dim (e.g.
++        # input_ids is 1-D (S,)). list_of_dict_to_tensordict + TransferQueue then jagged-stack the
++        # per-sample tensors along dim 0 into nested (bsz, S_i, ...). To make teacher tensors nest the
++        # same way (so no_padding_2_padding's .values() yields sum(S_i) rows instead of a collapsed
++        # singleton), the teacher tensors must be stored as (S, 1) with NO leading batch dim — i.e. we
++        # must NOT call _pad_teacher_outputs here (which would add an .unsqueeze(0) batch dim). Padding
++        # is a no-op anyway since the teacher already covers the full prompt+response length. The
++        # tensors are already in extra_fields at the correct shape, so there is nothing to rewrite here;
++        # we only assert the invariant that a future refactor must preserve.
++        teacher_ids = final_output.extra_fields.get("teacher_ids")
++        teacher_logprobs = final_output.extra_fields.get("teacher_logprobs")
++        # teacher_ids and teacher_logprobs are produced together by _compute_teacher_logprobs; they must
++        # be both present or both absent. Silently dropping a lone one (the old guard did) would corrupt
++        # the distillation batch, so fail loudly instead.
++        assert (teacher_ids is None) == (teacher_logprobs is None), (
++            "teacher_ids and teacher_logprobs must be paired in extra_fields, got "
++            f"teacher_ids={'present' if teacher_ids is not None else 'None'}, "
++            f"teacher_logprobs={'present' if teacher_logprobs is not None else 'None'}"
++        )
++        if teacher_ids is not None:
++            # Raw per-sample teacher tensors must be 2-D (S, 1 or K) with NO leading batch dim so the
++            # jagged-stack nests to (bsz, S_i, ...). A leading batch dim (e.g. from _pad_teacher_outputs)
++            # would break the no_padding_2_padding reassembly.
++            assert teacher_ids.dim() == 2 and teacher_logprobs.dim() == 2, (
++                "TQ teacher tensors must be stored as (S, 1 or K) with no leading batch dim, got "
++                f"teacher_ids.shape={tuple(teacher_ids.shape)}, "
++                f"teacher_logprobs.shape={tuple(teacher_logprobs.shape)}"
++            )
++
+         if final_output.reward_score is not None:
+             for output in outputs[:-1]:
+                 output.reward_score = final_output.reward_score
+diff --git a/verl/trainer/ppo/v1/trainer_base.py b/verl/trainer/ppo/v1/trainer_base.py
+index 8e262709..92dfb175 100644
+--- a/verl/trainer/ppo/v1/trainer_base.py
++++ b/verl/trainer/ppo/v1/trainer_base.py
+@@ -91,7 +91,7 @@ from verl.workers.config import CriticConfig, DistillationConfig
+ from verl.workers.engine_workers import ActorRolloutRefWorker, TrainingWorker, TrainingWorkerConfig
+ from verl.workers.rollout.llm_server import LLMServerClient, LLMServerManager
+ from verl.workers.utils.losses import value_loss
+-from verl.workers.utils.padding import response_from_nested, response_to_nested
++from verl.workers.utils.padding import response_from_nested, response_to_nested, seq_lens, to_padded
+ 
+ 
+ def apply_greedy_sampling_params(params: dict[str, Any]) -> None:
+@@ -1383,10 +1383,10 @@ class PPOTrainer(ABC):
+         fields = ["prompts", "responses", "raw_prompt"]
+         data = tq.kv_batch_get(keys=batch.keys, partition_id=batch.partition_id, select_fields=fields)
+ 
+-        prompt_lengths = data["prompts"].offsets().diff()
+-        response_lengths = data["responses"].offsets().diff()
+-        prompts = data["prompts"].to_padded_tensor(padding=self.tokenizer.pad_token_id)
+-        responses = data["responses"].to_padded_tensor(padding=self.tokenizer.pad_token_id)
++        prompt_lengths = seq_lens(data["prompts"])
++        response_lengths = seq_lens(data["responses"])
++        prompts = to_padded(data["prompts"], self.tokenizer.pad_token_id)
++        responses = to_padded(data["responses"], self.tokenizer.pad_token_id)
+ 
+         # 2. rebuild the attention mask aligned with the [prompts | responses] layout.
+         prompt_mask = self._lengths_to_mask(prompt_lengths, prompts.size(1))
+@@ -1740,8 +1740,8 @@ class PPOTrainer(ABC):
+         )
+ 
+         num_turns = np.array(data.pop("num_turns").tolist())
+-        prompt_length = data["prompts"].offsets().diff()
+-        response_length = data["responses"].offsets().diff()
++        prompt_length = seq_lens(data["prompts"])
++        response_length = seq_lens(data["responses"])
+         global_token_num = (prompt_length + response_length).tolist()
+         min_global_steps = np.array([tag["min_global_steps"] for tag in batch.tags], dtype=int)[non_padding_mask]
+         max_global_steps = np.array([tag["max_global_steps"] for tag in batch.tags], dtype=int)[non_padding_mask]
+diff --git a/verl/utils/dataset/image_scheme.py b/verl/utils/dataset/image_scheme.py
+new file mode 100644
+index 00000000..f3b5d3d9
+--- /dev/null
++++ b/verl/utils/dataset/image_scheme.py
+@@ -0,0 +1,128 @@
++# Copyright 2026 SAMTok-v2 Authors
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Pluggable custom image-source schemes for the dataset image loaders.
++
++Downstream projects can back an ``image`` dict field with a project-specific
++URI (e.g. ``my-scheme://<key>``) that resolves to a PIL image at load time,
++WITHOUT verl core importing project code. A project registers a resolver for a
++scheme prefix, and both the RL dataset (``rl_dataset.py``) and the multimodal
++``process_image`` (``vision_utils.py``) call the generic ``resolve_image_source``
++helper.
++
++Registration is decoupled from verl core two ways:
++  1. Direct: ``register_image_scheme("my-scheme", resolver)`` from anywhere the
++     project can import (e.g. a custom_cls module).
++  2. Env-driven: set ``VERL_IMAGE_SCHEME_MODULES`` to a comma-separated list of
++     importable module paths; ``load_registered_scheme_modules()`` imports each
++     once (import side effects register the schemes). Dataset construction calls
++     this, so no project path needs to be hard-wired into verl.
++
++The scheme string is matched as a ``scheme://`` URI prefix; the resolver
++receives the full ``"scheme://<rest>"`` string and returns a ``PIL.Image``.
++"""
++
++from __future__ import annotations
++
++import importlib
++import logging
++import os
++import threading
++from typing import Callable
++
++logger = logging.getLogger(__name__)
++logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
++
++# scheme name (without "://") -> resolver(uri: str) -> PIL.Image
++_RESOLVERS: dict[str, Callable[[str], "object"]] = {}
++_LOCK = threading.RLock()
++_MODULES_LOADED = False
++
++_ENV_MODULES = "VERL_IMAGE_SCHEME_MODULES"
++
++
++def register_image_scheme(scheme: str, resolver: Callable[[str], "object"]) -> None:
++    """Register a resolver for the ``scheme://`` image-source prefix.
++
++    Args:
++        scheme: prefix without ``://`` (e.g. ``"samtok-key"``).
++        resolver: callable taking the full ``"scheme://<rest>"`` string and
++            returning a ``PIL.Image.Image``.
++    """
++    scheme = scheme.rstrip(":/")
++    with _LOCK:
++        if scheme in _RESOLVERS and _RESOLVERS[scheme] is not resolver:
++            logger.warning("Overriding existing image scheme resolver for %r", scheme)
++        _RESOLVERS[scheme] = resolver
++
++
++def load_registered_scheme_modules() -> None:
++    """Import modules named in ``VERL_IMAGE_SCHEME_MODULES`` once (idempotent).
++
++    Each module's import side effects are expected to call
++    ``register_image_scheme``. Import failures are logged but non-fatal so a
++    missing project module never blocks datasets that do not use custom schemes.
++    """
++    global _MODULES_LOADED
++    if _MODULES_LOADED:
++        return
++    with _LOCK:
++        if _MODULES_LOADED:
++            return
++        spec = os.getenv(_ENV_MODULES, "")
++        for mod in (m.strip() for m in spec.split(",") if m.strip()):
++            try:
++                importlib.import_module(mod)
++                logger.info("Loaded image-scheme module %r", mod)
++            except Exception as exc:  # noqa: BLE001 - non-fatal, log and continue
++                logger.error("Failed to import image-scheme module %r: %r", mod, exc)
++        _MODULES_LOADED = True
++
++
++def _match_scheme(value: str) -> str | None:
++    for scheme in _RESOLVERS:
++        if value.startswith(f"{scheme}://"):
++            return scheme
++    return None
++
++
++def is_custom_image_uri(value: object) -> bool:
++    """True when ``value`` is a string matching a registered ``scheme://`` prefix."""
++    if not isinstance(value, str):
++        return False
++    load_registered_scheme_modules()
++    return _match_scheme(value) is not None
++
++
++def resolve_image_source(image: dict) -> dict:
++    """Resolve a registered ``scheme://`` image dict to a materialized image.
++
++    If ``image["image"]`` is a registered custom URI, return a shallow copy with
++    ``image["image"]`` replaced by the resolver's ``PIL.Image``. Otherwise return
++    the input unchanged. Never mutates the caller's dict.
++    """
++    src = image.get("image") if isinstance(image, dict) else None
++    if not isinstance(src, str):
++        return image
++    load_registered_scheme_modules()
++    scheme = _match_scheme(src)
++    if scheme is None:
++        return image
++    try:
++        resolved = _RESOLVERS[scheme](src)
++    except Exception as exc:
++        raise RuntimeError(f"failed to resolve image scheme {scheme!r} for {src!r}: {exc!r}") from exc
++    out = dict(image)
++    out["image"] = resolved
++    return out
+diff --git a/verl/utils/dataset/rl_dataset.py b/verl/utils/dataset/rl_dataset.py
+index 5f47353e..81c58898 100644
+--- a/verl/utils/dataset/rl_dataset.py
++++ b/verl/utils/dataset/rl_dataset.py
+@@ -33,7 +33,11 @@ from torch.utils.data import Dataset
+ from transformers import PreTrainedTokenizer, ProcessorMixin
+ 
+ from verl.utils.import_utils import load_extern_object
+-from verl.utils.tokenizer import build_multimodal_processor_inputs, normalize_token_ids
++from verl.utils.tokenizer import (
++    build_multimodal_processor_inputs,
++    normalize_mm_processor_kwargs,
++    normalize_token_ids,
++)
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -118,7 +122,7 @@ class RLHFDataset(Dataset):
+         self.truncation = config.get("truncation", "error")
+         self.filter_overlong_prompts = config.get("filter_overlong_prompts", True)
+         self.apply_chat_template_kwargs = config.get("apply_chat_template_kwargs", {})
+-        self.mm_processor_kwargs = config.get("mm_processor_kwargs", {})
++        self.mm_processor_kwargs = normalize_mm_processor_kwargs(config.get("mm_processor_kwargs", {}))
+ 
+         # Mirror AgentLoopWorker's tool loading so length filtering sees the
+         # same schemas the rollout will.
+@@ -339,6 +343,14 @@ class RLHFDataset(Dataset):
+                     elif isinstance(image, dict):
+                         if "bytes" in image:
+                             image["image"] = Image.open(BytesIO(image["bytes"]))
++                        else:
++                            # Resolve any registered custom ``scheme://`` image
++                            # source (e.g. a project-specific keyed pool) without
++                            # importing project code into verl core. No-op for
++                            # plain path/PIL dicts.
++                            from verl.utils.dataset.image_scheme import resolve_image_source
++
++                            image = resolve_image_source(image)
+                         content_list.append({"type": "image", **image})
+                     elif isinstance(image, str | os.PathLike):
+                         content_list.append({"type": "image", "image": os.fspath(image)})
+diff --git a/verl/utils/dataset/vision_utils.py b/verl/utils/dataset/vision_utils.py
+index c3fa1d5d..fcccb67d 100644
+--- a/verl/utils/dataset/vision_utils.py
++++ b/verl/utils/dataset/vision_utils.py
+@@ -28,6 +28,13 @@ def process_image(image: dict | Image.Image, image_patch_size: int = 14) -> Imag
+     if "bytes" in image:
+         assert "image" not in image, "Cannot have both `bytes` and `image`"
+         image["image"] = Image.open(BytesIO(image["bytes"]))
++    else:
++        # Resolve any registered custom ``scheme://`` image source (e.g. a
++        # project-specific keyed pool). No-op for plain paths/PIL dicts, and
++        # never imports project code into verl core.
++        from verl.utils.dataset.image_scheme import resolve_image_source
++
++        image = resolve_image_source(image)
+ 
+     try:
+         ans = fetch_image(image, image_patch_size=image_patch_size)
+diff --git a/verl/utils/tokenizer/__init__.py b/verl/utils/tokenizer/__init__.py
+index bc4544c0..7528e856 100644
+--- a/verl/utils/tokenizer/__init__.py
++++ b/verl/utils/tokenizer/__init__.py
+@@ -17,6 +17,7 @@ from .tokenizer import (
+     get_processor_token_id,
+     hf_processor,
+     hf_tokenizer,
++    normalize_mm_processor_kwargs,
+     normalize_token_ids,
+ )
+ 
+@@ -24,6 +25,7 @@ __all__ = [
+     "hf_tokenizer",
+     "hf_processor",
+     "normalize_token_ids",
++    "normalize_mm_processor_kwargs",
+     "build_multimodal_processor_inputs",
+     "get_processor_token_id",
+ ]
+diff --git a/verl/utils/tokenizer/tokenizer.py b/verl/utils/tokenizer/tokenizer.py
+index e4baa107..30d93c41 100644
+--- a/verl/utils/tokenizer/tokenizer.py
++++ b/verl/utils/tokenizer/tokenizer.py
+@@ -15,11 +15,16 @@
+ 
+ import types
+ import warnings
++from collections.abc import Mapping
++from typing import Any
++
++from omegaconf import ListConfig
+ 
+ __all__ = [
+     "hf_tokenizer",
+     "hf_processor",
+     "normalize_token_ids",
++    "normalize_mm_processor_kwargs",
+     "build_multimodal_processor_inputs",
+     "get_processor_token_id",
+ ]
+@@ -99,6 +104,28 @@ def _split_videos_and_metadata(videos):
+     return videos, None
+ 
+ 
++def normalize_mm_processor_kwargs(mm_processor_kwargs: Mapping | None) -> dict[str, Any]:
++    """Copy processor kwargs into plain containers, resolving OmegaConf interpolations.
++
++    Transformers validates nested kwargs such as ``size`` as real dictionaries.
++    Walk ordinary containers too, since they can contain DictConfig/ListConfig
++    values. Preserve tuples and opaque leaves (including tensors and PIL images)
++    without copying or mutating them. OmegaConf access resolves interpolations
++    while retaining the source config's parent context.
++    """
++
++    def to_builtin(value):
++        if isinstance(value, Mapping):
++            return {key: to_builtin(item) for key, item in value.items()}
++        if isinstance(value, list | ListConfig):
++            return [to_builtin(item) for item in value]
++        if isinstance(value, tuple):
++            return tuple(to_builtin(item) for item in value)
++        return value
++
++    return to_builtin(mm_processor_kwargs) if mm_processor_kwargs is not None else {}
++
++
+ def build_multimodal_processor_inputs(
+     processor,
+     *,
+@@ -114,7 +141,7 @@ def build_multimodal_processor_inputs(
+     This keeps the existing VL flow intact while extending it with audio-aware
+     paths for processors that accept audio inputs.
+     """
+-    processor_kwargs = dict(mm_processor_kwargs or {})
++    processor_kwargs = normalize_mm_processor_kwargs(mm_processor_kwargs)
+     if audio is not None and "sampling_rate" not in processor_kwargs:
+         sampling_rate = getattr(getattr(processor, "feature_extractor", None), "sampling_rate", None)
+         if sampling_rate is not None:
+diff --git a/verl/workers/config/distillation.py b/verl/workers/config/distillation.py
+index b58f8bcc..eb79a3ce 100644
+--- a/verl/workers/config/distillation.py
++++ b/verl/workers/config/distillation.py
+@@ -87,6 +87,52 @@ class DistillationLossConfig(BaseConfig):
+     clip_ratio_low: float = 0.2
+     clip_ratio_high: float = 0.2
+ 
++    # Cross-domain balancing for multi-teacher MOPD. When populated, the
++    # distillation loss is aggregated per data-domain (routed by
++    # ``DistillationConfig.teacher_key``) instead of over the whole global batch.
++    # Each domain is normalized by its OWN global token count (all-reduced across
++    # DP) so response-length asymmetry between domains (e.g. long vqa/dgc vs.
++    # short mask-token gres/res) no longer skews the per-domain gradient share.
++    # The normalized per-domain losses are then combined with these weights.
++    #
++    # Semantics:
++    #   - empty dict {} (default): disabled, behavior identical to plain
++    #     ``loss_agg_mode`` aggregation over the whole batch.
++    #   - {"gres": 1.0, "res": 1.0, "vqa": 1.0, "dgc": 1.0}: every domain
++    #     contributes an equal share of the gradient regardless of how many
++    #     tokens/samples it has in the batch.
++    # Domains present in the batch but absent from this dict default to weight
++    # 1.0. The overall loss is a weighted average of the per-domain token-means;
++    # see ``domain_balance_match_token_mean_scale`` for how that average is
++    # normalized (and how it relates to the plain token-mean loss scale).
++    domain_weights: dict = field(default_factory=dict)
++    # Field name (in the training TensorDict) that identifies a sample's domain
++    # for ``domain_weights`` routing. Defaults to "data_source" to match
++    # ``DistillationConfig.teacher_key``.
++    domain_key: str = "data_source"
++
++    # Scale-matching for the cross-domain balanced path.
++    #
++    # BACKGROUND: ``agg_loss`` returns ``local_masked_sum / global_tokens *
++    # dp_size`` for token-mean; the ``* dp_size`` cancels FSDP's gradient
++    # averaging (fully_shard reduce-scatters grads with ReduceOp.AVG), so the
++    # accumulated gradient equals a true global token-mean. The original
++    # cross-domain aggregation divided each domain by its global token count but
++    # (a) never multiplied by ``dp_size`` and (b) normalized the weighted sum by
++    # ``sum(weights)`` -- so with N equally-weighted domains on ``dp_size`` DP
++    # ranks the effective gradient magnitude is ~1/(dp_size * N) of the plain
++    # token-mean case.
++    #
++    #   - False (default): keep the ORIGINAL behavior (no ``* dp_size``, divide
++    #     by ``sum(weights)``). Preserves numerical continuity with runs done
++    #     before this flag existed.
++    #   - True: match the plain token-mean gradient scale -- multiply by
++    #     ``dp_size`` (cancel FSDP grad-averaging) and normalize the weighted
++    #     average to the number of domains actually present (so the overall loss
++    #     magnitude is comparable to unbalanced token-mean). With a single domain
++    #     and weight 1.0 this reproduces ``agg_loss(loss_agg_mode='token-mean')``.
++    domain_balance_match_token_mean_scale: bool = False
++
+     # Store global batch info for loss aggregation:
+     # dp_size: data parallel size
+     # batch_num_tokens: number of valid tokens in global batch
+@@ -99,6 +145,7 @@ class DistillationLossConfig(BaseConfig):
+ 
+     def __post_init__(self):
+         self._mutable_fields.add("loss_settings")
++        self._mutable_fields.add("domain_weights")
+         from verl.trainer.distillation.losses import DistillationLossSettings, get_distillation_loss_settings
+ 
+         self.loss_settings: DistillationLossSettings = get_distillation_loss_settings(self.loss_mode)
+diff --git a/verl/workers/engine_workers.py b/verl/workers/engine_workers.py
+index a0bb9fc9..f2cf4b2c 100644
+--- a/verl/workers/engine_workers.py
++++ b/verl/workers/engine_workers.py
+@@ -53,6 +53,7 @@ from verl.workers.config import (
+ )
+ from verl.workers.rollout.base import BaseRollout, get_rollout_class
+ from verl.workers.utils.losses import ppo_loss
++from verl.workers.utils.padding import seq_lens
+ 
+ logger = logging.getLogger(__file__)
+ logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
+@@ -80,8 +81,8 @@ class TrainingWorker(Worker, DistProfilerExtension):
+     and do not provide exact APIs as Tinker does. But this can be added in the future.
+     """
+ 
+-    def __init__(self, config: TrainingWorkerConfig):
+-        Worker.__init__(self)
++    def __init__(self, config: TrainingWorkerConfig, extra_env_vars=None):
++        Worker.__init__(self, extra_env_vars=extra_env_vars)
+ 
+         from verl.workers.engine import BaseEngine, EngineRegistry
+ 
+@@ -289,7 +290,7 @@ class TrainingWorker(Worker, DistProfilerExtension):
+                 maybe_fix_3d_position_ids(mini_batch_td)
+                 # add global token num
+                 if "input_ids" in mini_batch_td:
+-                    global_token_num = mini_batch_td["input_ids"].offsets().diff().tolist()  # (total_nnz,)
++                    global_token_num = seq_lens(mini_batch_td["input_ids"]).tolist()  # (total_nnz,)
+                     # allgather from dp rank
+                     global_token_num_output = [None] * torch.distributed.get_world_size(
+                         self.engine.get_data_parallel_group()
+@@ -454,9 +455,14 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
+     ref_worker_cls = TrainingWorker
+ 
+     def __init__(
+-        self, config: DictConfig, role: str, distillation_config: Optional[DistillationConfig] = None, **kwargs
++        self,
++        config: DictConfig,
++        role: str,
++        distillation_config: Optional[DistillationConfig] = None,
++        extra_env_vars=None,
++        **kwargs,
+     ):
+-        Worker.__init__(self)
++        Worker.__init__(self, extra_env_vars=extra_env_vars)
+         self.config = config
+         self.distillation_config = distillation_config
+         self.distillation_enabled = is_distillation_enabled(distillation_config)
+diff --git a/verl/workers/rollout/vllm_rollout/utils.py b/verl/workers/rollout/vllm_rollout/utils.py
+index 7e3102ad..9fbc7716 100644
+--- a/verl/workers/rollout/vllm_rollout/utils.py
++++ b/verl/workers/rollout/vllm_rollout/utils.py
+@@ -130,6 +130,19 @@ def monkey_patch_compute_logits(model, vocab_size: int, banned_token_ids: Option
+     """
+     original_compute_logits = model.compute_logits
+ 
++    # Pre-build a long tensor of banned ids once, instead of indexing with a
++    # Python list every step. `logits[..., py_list] = ...` forces PyTorch to
++    # rebuild and host->device copy the index tensor on every forward, and that
++    # implicit copy has been observed to wedge on cuStreamSynchronize on this
++    # H100 setup (single worker stuck at 100% GPU util at a step boundary).
++    # A cached buffer + index_fill_ avoids the per-step copy and the hang.
++    banned_ids_buffer = None
++    if banned_token_ids:
++        banned_ids_buffer = torch.as_tensor(banned_token_ids, dtype=torch.long)
++    # Cache the device-resident copy so subsequent steps reuse the same GPU
++    # tensor with no host->device transfer at all.
++    _banned_ids_on_device: dict = {}
++
+     def compute_logits(
+         self,
+         *args,
+@@ -137,8 +150,13 @@ def monkey_patch_compute_logits(model, vocab_size: int, banned_token_ids: Option
+     ) -> torch.Tensor:
+         logits = original_compute_logits(*args, **kwargs)
+         logits[..., vocab_size:] = float("-inf")
+-        if banned_token_ids:
+-            logits[..., banned_token_ids] = float("-inf")
++        if banned_ids_buffer is not None:
++            dev = logits.device
++            idx = _banned_ids_on_device.get(dev)
++            if idx is None:
++                idx = banned_ids_buffer.to(dev)
++                _banned_ids_on_device[dev] = idx
++            logits.index_fill_(-1, idx, float("-inf"))
+         return logits
+ 
+     model.compute_logits = MethodType(compute_logits, model)
+@@ -590,7 +608,7 @@ def build_cli_args_from_config(config: dict[str, Any]) -> list[str]:
+     Handles different value types appropriately:
+     - None: skipped
+     - bool True: adds '--key'
+-    - bool False: skipped
++    - bool False: skipped, except async_scheduling emits '--no-async-scheduling'
+     - list: expands to '--key item1 item2 ...'
+     - empty list: skipped (vLLM uses nargs="+" which requires at least one value)
+     - dict: JSON serialized
+@@ -609,6 +627,9 @@ def build_cli_args_from_config(config: dict[str, Any]) -> list[str]:
+         if isinstance(v, bool):
+             if v:
+                 cli_args.append(f"--{k}")
++            elif k.replace("-", "_") == "async_scheduling":
++                # vLLM defaults to auto/enabled when this optional bool is absent.
++                cli_args.append("--no-async-scheduling")
+         elif isinstance(v, list):
+             if not v:
+                 # Skip empty lists - vLLM uses nargs="+" which requires at least one value
+diff --git a/verl/workers/rollout/vllm_rollout/vllm_async_server.py b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+index 6d8773a6..9d609210 100644
+--- a/verl/workers/rollout/vllm_rollout/vllm_async_server.py
++++ b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+@@ -108,6 +108,7 @@ class vLLMHttpServer:
+         gpus_per_node: int,
+         nnodes: int,
+         cuda_visible_devices: str,
++        extra_env_vars: Optional[dict] = None,
+         disaggregation_role: str = "null",
+         disaggregation_kv_transfer_config: Optional[dict] = None,
+     ):
+@@ -138,6 +139,9 @@ class vLLMHttpServer:
+         self._pd_prefill_engine_id: Optional[str] = None
+         self._pd_peer_idx: int = 0
+ 
++        if extra_env_vars:
++            for key, value in extra_env_vars.items():
++                os.environ[str(key)] = str(value)
+         os.environ[get_visible_devices_keyword()] = cuda_visible_devices
+         os.environ["VERL_REPLICA_RANK"] = str(replica_rank)
+         # Forward the Ray job id into the vLLM worker subprocess so the
+@@ -1213,16 +1217,19 @@ class vLLMReplica(RolloutReplica):
+                 **{var: "1" for var in get_platform().ray_noset_envvars()},
+                 **get_platform().rollout_env_vars(),
+             }
+-
+-            server = self.server_class.options(
+-                scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
++            disable_runtime_env = os.environ.get("VERL_DISABLE_RAY_RUNTIME_ENV", "0") == "1"
++            server_options = {
++                "scheduling_strategy": ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
+                     node_id=node_id,
+                     soft=False,
+                 ),
+-                runtime_env={"env_vars": env_vars},
+-                name=name,
+-                max_concurrency=self.max_concurrency,
+-            ).remote(
++                "name": name,
++                "max_concurrency": self.max_concurrency,
++            }
++            if not disable_runtime_env:
++                server_options["runtime_env"] = {"env_vars": env_vars}
++
++            server = self.server_class.options(**server_options).remote(
+                 config=self.config,
+                 model_config=self.model_config,
+                 rollout_mode=self.rollout_mode,
+@@ -1232,6 +1239,7 @@ class vLLMReplica(RolloutReplica):
+                 gpus_per_node=gpus_per_replica_node,
+                 nnodes=nnodes,
+                 cuda_visible_devices=node_cuda_visible_devices,
++                extra_env_vars=env_vars if disable_runtime_env else None,
+             )
+             self.servers.append(server)
+ 
+diff --git a/verl/workers/rollout/vllm_rollout/vllm_pd_replica.py b/verl/workers/rollout/vllm_rollout/vllm_pd_replica.py
+index 5a384671..25bcf338 100644
+--- a/verl/workers/rollout/vllm_rollout/vllm_pd_replica.py
++++ b/verl/workers/rollout/vllm_rollout/vllm_pd_replica.py
+@@ -281,16 +281,20 @@ class vLLMPDReplica(vLLMReplica):
+             "VERL_ZMQ_BASE_TRAINER_RANK": str(zmq_base_trainer_rank),
+             "VERL_RAY_JOB_ID": ray.get_runtime_context().get_job_id(),
+         }
++        disable_runtime_env = os.environ.get("VERL_DISABLE_RAY_RUNTIME_ENV", "0") == "1"
+ 
+-        return self.server_class.options(
+-            scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
++        server_options = {
++            "scheduling_strategy": ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
+                 node_id=node_id,
+                 soft=False,
+             ),
+-            runtime_env={"env_vars": env_vars},
+-            name=actor_name,
+-            max_concurrency=self.max_concurrency,
+-        ).remote(
++            "name": actor_name,
++            "max_concurrency": self.max_concurrency,
++        }
++        if not disable_runtime_env:
++            server_options["runtime_env"] = {"env_vars": env_vars}
++
++        return self.server_class.options(**server_options).remote(
+             config=per_role_config,
+             model_config=self.model_config,
+             rollout_mode=self.rollout_mode,
+@@ -300,6 +304,7 @@ class vLLMPDReplica(vLLMReplica):
+             gpus_per_node=self.gpus_per_replica_node,
+             nnodes=1,
+             cuda_visible_devices=cuda_visible_devices,
++            extra_env_vars=env_vars if disable_runtime_env else None,
+             disaggregation_role=role,
+             disaggregation_kv_transfer_config=kv_transfer_config,
+         )
+diff --git a/verl/workers/utils/padding.py b/verl/workers/utils/padding.py
+index ed8d1455..72be9350 100644
+--- a/verl/workers/utils/padding.py
++++ b/verl/workers/utils/padding.py
+@@ -12,6 +12,9 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
++import logging
++import os
++
+ import torch
+ import torch.nn.functional as F
+ from tensordict import TensorDict
+@@ -19,6 +22,27 @@ from tensordict import TensorDict
+ from verl.utils import tensordict_utils as tu
+ from verl.utils.attention_utils import index_first_axis, unpad_input
+ 
++logger = logging.getLogger(__name__)
++logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
++
++
++def _debug_tensor_shape(value) -> str:
++    if not isinstance(value, torch.Tensor):
++        return type(value).__name__
++    if value.is_nested:
++        return (
++            f"NestedTensor(values_shape={tuple(value.values().shape)}, "
++            f"offsets_shape={tuple(value.offsets().shape)})"
++        )
++    return f"Tensor(shape={tuple(value.shape)}, dtype={value.dtype})"
++
++
++def _debug_tensor_list(value: torch.Tensor, limit: int = 8) -> list:
++    value = value.detach().cpu()
++    if value.numel() <= 2 * limit:
++        return value.tolist()
++    return value[:limit].tolist() + ["..."] + value[-limit:].tolist()
++
+ 
+ def left_right_2_no_padding(data: TensorDict) -> TensorDict:
+     """
+@@ -96,6 +120,21 @@ def left_right_2_no_padding(data: TensorDict) -> TensorDict:
+     return data
+ 
+ 
++# TransferQueue stores per-sample tensors at their raw lengths and jagged-stacks them into nested
++# tensors. When every sample in a batch has the same length they are stacked densely instead, so a
++# dense tensor in that layout carries no padding: its width is each sample's length.
++def seq_lens(tensor: torch.Tensor) -> torch.Tensor:
++    """Per-sample lengths of a jagged-stacked tensor (nested, or dense when all lengths are equal)."""
++    if tensor.is_nested:
++        return tensor.offsets().diff()
++    return torch.full((tensor.shape[0],), tensor.shape[1], dtype=torch.long, device=tensor.device)
++
++
++def to_padded(tensor: torch.Tensor, padding) -> torch.Tensor:
++    """Padded view of a jagged-stacked tensor; a dense one is already unpadded and returned as is."""
++    return tensor.to_padded_tensor(padding=padding) if tensor.is_nested else tensor
++
++
+ def no_padding_2_padding(tensor: torch.Tensor, data: TensorDict) -> torch.Tensor:
+     """Slice response from unpad model output.
+ 
+@@ -114,9 +153,9 @@ def no_padding_2_padding(tensor: torch.Tensor, data: TensorDict) -> torch.Tensor
+ 
+     max_response_len = tu.get_non_tensor_data(data=data, key="max_response_len", default=-1)
+ 
+-    if prompt_ids.is_nested:
+-        prompt_lens = prompt_ids.offsets().diff()
+-        response_lens = response_ids.offsets().diff()
++    if prompt_ids.is_nested or "attention_mask" not in data.keys():
++        prompt_lens = seq_lens(prompt_ids)
++        response_lens = seq_lens(response_ids)
+         if max_response_len < 0:
+             max_response_len = response_lens.max().item()
+     else:
+@@ -128,7 +167,71 @@ def no_padding_2_padding(tensor: torch.Tensor, data: TensorDict) -> torch.Tensor
+ 
+     sequence_lens = prompt_lens + response_lens
+     sequence_offsets = sequence_lens.cumsum(dim=0)
+-    assert sequence_offsets[-1].item() == values.shape[0]
++    expected = int(sequence_offsets[-1].item())
++    got = int(values.shape[0])
++    if expected != got:
++        rank = os.environ.get("RANK", os.environ.get("LOCAL_RANK", "-1"))
++        world_size = os.environ.get("WORLD_SIZE", "?")
++        sp_size = os.environ.get("SP_SIZE", os.environ.get("ULYSSES_SEQUENCE_PARALLEL_SIZE", "?"))
++        sum_prompt = int(prompt_lens.sum().item())
++        sum_response = int(response_lens.sum().item())
++        reason_hints = []
++        if got == sum_response:
++            reason_hints.append("tensor_looks_response_only")
++        if got == expected - len(response_lens):
++            reason_hints.append("tensor_looks_shifted_by_one_per_sample")
++        if got < expected:
++            reason_hints.append("tensor_shorter_than_prompt_plus_response")
++        elif got > expected:
++            reason_hints.append("tensor_longer_than_prompt_plus_response")
++        if not reason_hints:
++            reason_hints.append("unexpected_total_length")
++
++        logger.error(
++            "[padding_mismatch rank=%s world_size=%s sp_size=%s] "
++            "expected=%s got=%s diff=%s batch_size=%s sum_prompt=%s sum_response=%s "
++            "hints=%s tensor_shape=%s values_shape=%s",
++            rank,
++            world_size,
++            sp_size,
++            expected,
++            got,
++            expected - got,
++            int(response_lens.numel()),
++            sum_prompt,
++            sum_response,
++            ",".join(reason_hints),
++            _debug_tensor_shape(tensor),
++            tuple(values.shape),
++        )
++        logger.error(
++            "[padding_mismatch lens] prompt_lens=%s response_lens=%s sequence_lens=%s sequence_offsets=%s",
++            _debug_tensor_list(prompt_lens),
++            _debug_tensor_list(response_lens),
++            _debug_tensor_list(sequence_lens),
++            _debug_tensor_list(sequence_offsets),
++        )
++        for key in (
++            "input_ids",
++            "prompts",
++            "responses",
++            "attention_mask",
++            "response_mask",
++            "loss_mask",
++            "teacher_logprobs",
++            "teacher_ids",
++        ):
++            try:
++                if key in data.keys():
++                    logger.error("[padding_mismatch key] %s: %s", key, _debug_tensor_shape(data[key]))
++            except Exception as exc:
++                logger.error("[padding_mismatch key] %s: failed_to_inspect=%r", key, exc)
++        raise AssertionError(
++            "no_padding_2_padding length mismatch: "
++            f"expected prompt+response tokens={expected}, got values={got}, "
++            f"sum_prompt={sum_prompt}, sum_response={sum_response}, "
++            f"hints={','.join(reason_hints)}"
++        )
+     assert not prompt_lens.eq(0).any(), f"seq_offset - resp_len - 1 assumes prompt_len > 0. Got {prompt_lens}"
+ 
+     response_list = []

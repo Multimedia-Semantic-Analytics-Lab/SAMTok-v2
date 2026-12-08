@@ -1,0 +1,6 @@
+[submodule "third_parts/verl"]
+	path = third_parts/verl
+	url = https://github.com/verl-project/verl.git
+[submodule "third_parts/sam2"]
+	path = third_parts/sam2
+	url = https://github.com/facebookresearch/sam2.git

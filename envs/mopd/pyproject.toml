@@ -1,0 +1,74 @@
+[project]
+name = "samtokv2-mopd"
+version = "0.1.0"
+description = "SAMTok-v2 MOPD runtime (vLLM 0.22.1, PyTorch 2.11, CUDA 13, Python 3.12)"
+requires-python = ">=3.12,<3.13"
+# verl is loaded through the launchers' PYTHONPATH, not installed as a package.
+dependencies = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "torchaudio==2.11.0",
+    "vllm==0.22.1",
+    "transformers==5.14.1",
+    "flash-attn==2.8.3",
+    "flash-linear-attention==0.5.2",
+    "causal-conv1d==1.7.0",
+    "accelerate==1.15.0",
+    "codetiming==1.4.0",
+    "datasets==5.1.0",
+    "dill==0.4.1",
+    "hydra-core==1.3.7",
+    "pandas==3.0.6",
+    "peft==0.21.2",
+    "pyarrow==26.0.0",
+    "pybind11==3.1.0",
+    "pylatexenc==2.11",
+    "ray[default]==2.59.0",
+    "torchdata==0.11.0",
+    "tensordict==0.10.0",
+    "wandb==0.30.0",
+    "packaging==25.0",
+    "tensorboard==2.21.0",
+    "uvicorn==0.54.0",
+    "fastapi==0.143.2",
+    "liger-kernel==0.8.4",
+    "qwen-vl-utils==0.0.14",
+    "tfd-utils>=1.3.0",
+    "crc32c==2.9.post0",
+    "TransferQueue==0.1.8",
+    "mathruler==0.1.0",
+    "math-verify==0.9.0",
+    "latex2sympy2-extended==1.11.0",
+    "iopath==0.1.10",
+    "ftfy==6.3.1",
+    # Build tools required for non-isolated CUDA extension builds.
+    "setuptools==78.1.0",
+    "ninja==1.13.2",
+    "wheel>=0.45.1",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+required-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+no-build-isolation-package = ["causal-conv1d", "flash-linear-attention"]
+# xgrammar 0.2.5.post1 declares transformers<5; retain Transformers 5.14.1 for Qwen3.5.
+override-dependencies = ["transformers==5.14.1"]
+constraint-dependencies = [
+    "xgrammar==0.2.5.post1",
+    "cuda-bindings==13.0.3",
+    "cuda-python==13.0.3",
+    "cuda-pathfinder==1.6.0",
+    "filelock==3.32.3",
+    "markupsafe==3.0.3",
+    "networkx==3.6.1",
+]
+
+[tool.uv.sources]
+flash-attn = { url = "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu13torch2.10cxx11abiTRUE-cp312-cp312-linux_x86_64.whl" }
+
+# Avoid importing torch/building a CUDA extension just to resolve metadata.
+[[tool.uv.dependency-metadata]]
+name = "causal-conv1d"
+version = "1.7.0"
+requires-dist = ["torch", "packaging", "ninja"]

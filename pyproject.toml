@@ -1,0 +1,103 @@
+[build-system]
+requires = ["setuptools>=78.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "samtokv2"
+version = "0.1.0"
+description = "SAMTok-v2: A Flexible-Prompt Object Tokenizer with Dense Grounded Data at Scale"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+# The heavy training stack (torch, CUDA kernels, vLLM, Megatron-Core / Megatron-Bridge) comes from
+# the NeMo-RL container. Each runtime environment layers the packages of one extra on top of the
+# container's venvs; see [tool.samtokv2] and jobs/env/setup_env.py.
+dependencies = []
+
+[project.optional-dependencies]
+# Object tokenizer training and mask encoding (SAM2 from the third_parts/sam2 submodule).
+tokenizer = [
+    "iopath==0.1.10",  # SAM2 backbone; source distribution only (pure Python)
+    "portalocker==3.2.0",
+    "pycocotools==2.0.11",
+    "tfd-utils>=1.3.0",  # keyed TFRecord access
+    "crc32c==2.9.post0",
+]
+# Mid-training and SFT with Megatron-Bridge / Megatron-Core, both provided by the container's
+# Megatron worker venv.
+sft = [
+    "binpacking==2.0.1",  # packing conversations into fixed-size sequences
+    "tfd-utils>=1.3.0",  # images from keyed TFRecords
+    "crc32c==2.9.post0",
+    "qwen-vl-utils==0.0.14",  # imported by the Megatron-Bridge Qwen-VL collate module
+    # megatron.bridge.recipes imports every recipe package, including the energon-based diffusion
+    # recipes; the container's Megatron venv lacks megatron-energon and these requirements.
+    "megatron-energon==7.4.1",
+    "braceexpand==0.1.7",
+    "bracex==3.2",
+    "deprecation==2.1.0",
+    "filetype==1.2.0",
+    "lark==1.3.1",
+    "mfusepy==3.1.1",
+    "multi-storage-client==1.2.0",
+    "rapidyaml==0.15.2",
+    "s3fs==2026.9.0",
+    "wcmatch==11.2",
+    "webdataset==1.0.2",
+    "xattr==1.3.0",
+]
+# General RL with verl (MOPD also provides an isolated uv stack under envs/mopd). verl is installed
+# from the patched third_parts/verl submodule (see [tool.samtokv2.envs.rl]).
+rl = [
+    "codetiming==1.4.0",
+    "peft==0.19.1",
+    "pylatexenc==2.11",
+    "orjson==3.11.9",  # imported by verl.utils.tracking but not declared by verl
+    "qwen-vl-utils==0.0.14",  # image loading in verl.utils.dataset.vision_utils
+    "tensordict==0.10.0",  # verl requires <=0.10.0; the container ships 0.12.4
+    "tfd-utils>=1.3.0",  # keyed TFRecord image resolution
+    "crc32c==2.9.post0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Multimedia-Semantic-Analytics-Lab/SAMTok-v2"
+
+[dependency-groups]
+# Optional mask serialization/scoring for the portable MOPD inference tools.
+mopd-eval = ["pycocotools==2.0.11"]
+
+[tool.setuptools.packages.find]
+include = ["modeling*", "datalib*"]
+
+# Runtime environments layered on the NeMo-RL container without modifying it. Every package listed
+# in an extra is installed as a wheel with --no-deps, and each `editable` checkout is patched and
+# installed editable; everything else resolves from the base venvs, in the order given (the
+# first base wins on conflicts).
+[tool.samtokv2]
+image = "nvcr.io/nvidia/nemo-rl:v0.7.0"
+python = "/root/.local/share/uv/python/cpython-3.13.13-linux-x86_64-gnu/bin/python3.13"
+
+[tool.samtokv2.envs.tokenizer]
+extra = "tokenizer"
+sdist = ["iopath"]
+# Imported in place: SAM2 needs no build when its optional CUDA post-processing extension is unused.
+paths = ["third_parts/sam2"]
+base = [
+    "/opt/ray_venvs/nemo_rl.models.policy.workers.dtensor_policy_worker_v2.DTensorPolicyWorkerV2",
+]
+
+[tool.samtokv2.envs.sft]
+extra = "sft"
+base = [
+    "/opt/ray_venvs/nemo_rl.models.policy.workers.megatron_policy_worker.MegatronPolicyWorker",
+]
+
+[tool.samtokv2.envs.rl]
+extra = "rl"
+# Pure-Python source checkouts installed editable with --no-deps, each after applying its patch.
+editable = { "third_parts/verl" = "third_parts/verl.patch" }
+base = [
+    "/opt/ray_venvs/nemo_rl.models.generation.vllm.vllm_worker.VllmGenerationWorker",
+    "/opt/ray_venvs/nemo_rl.models.policy.workers.dtensor_policy_worker_v2.DTensorPolicyWorkerV2",
+]

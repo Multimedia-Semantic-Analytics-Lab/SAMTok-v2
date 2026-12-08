@@ -1,0 +1,50 @@
+# Released SAMTok-v2 codec: 2 region tokens -> one 256-d latent -> 2-level residual VQ with 2048 codes per
+# level, i.e. every mask becomes 2 discrete codes. Trained on 11.19M SA-1B images with dense masks,
+# 6 epochs at global batch 1024 (64 GPUs x 16) = 65.5k steps.
+
+model:
+  sam2_config_file: configs/sam2.1/sam2.1_hiera_l.yaml
+  sam2_checkpoint: ${oc.env:SAM2_CKPT_PATH,pretrained_weights/sam2.1_hiera_large.pt}
+  num_region_tokens: 2
+  codebook_size: 2048
+  codebook_depth: 2
+  latent_dim: 256
+  num_points: 12544              # mask loss on importance-sampled points
+  oversample_ratio: 3.0
+  importance_sample_ratio: 0.75
+  loss_weights:
+    vq: 0.25
+    mask_bce: 2.0
+    mask_dice: 0.5
+
+data:
+  image_size: 1024
+  datasets:
+    - image_tfrecord_glob: ${oc.env:SA1B_IMAGE_DIR}/*.tfrecord
+      object_tfrecord_glob: ${oc.env:DENSE_LABEL_DIR}/*.tfrecord
+      min_mask_area: 100
+      max_objects_per_image: 8
+
+training:
+  init_from: null                # model.safetensors to start from, e.g. the released codec
+  batch_size: 16                 # images per GPU
+  num_workers: 16
+  max_epochs: 6
+  max_steps: -1
+  lr: 8.0e-5
+  weight_decay: 0.05
+  betas: [0.9, 0.999]
+  max_grad_norm: 1.0
+  warmup_ratio: 0.05
+  prompt_dropout:                # from this epoch on, drop each of mask / box / point with probability p
+    enabled_after_epoch: 1
+    p: 0.3
+
+checkpoint:
+  output_dir: workspace/tokenizer_t2d2k2048
+  save_steps: 5000
+  save_total_limit: 2
+  auto_resume: true
+
+logging:
+  log_interval: 10
