@@ -33,13 +33,22 @@ def main():
                         help="Interpret bare image references as files or TFRecord keys")
     parser.add_argument("--rows", type=int, help="Sample without replacement; default keeps all rows")
     parser.add_argument("--domain-ratios", type=int, nargs=6, metavar="WEIGHT",
-                        help="RES GRES MRRS caption VQA DGC; default follows source counts")
-    parser.add_argument("--max-pixels", type=int, default=1605632)
+                        help="RES GRES MRRS caption VQA DGC (paper region-focused mix: 15 24 30 16 6 9; "
+                             "uniform-task ablation: 15 20 15 15 20 15; default follows source counts)")
+    parser.add_argument("--min-pixels", type=int, default=4096,
+                        help="Per-image minimum pixel budget (4096 = 4 visual tokens on Qwen3.5 32px stride)")
+    parser.add_argument("--max-pixels", type=int, default=2097152,
+                        help="Per-image maximum pixel budget (2097152 = 2,048 visual tokens on Qwen3.5 32px stride)")
     parser.add_argument("--smoke-per-domain", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    if args.rows is not None and args.rows <= 0 or args.smoke_per_domain < 1 or args.max_pixels < 3136:
-        parser.error("rows and smoke-per-domain must be positive; max-pixels must be >= 3136")
+    if (
+        (args.rows is not None and args.rows <= 0)
+        or args.smoke_per_domain < 1
+        or args.min_pixels < 1024
+        or args.max_pixels < args.min_pixels
+    ):
+        parser.error("rows and smoke-per-domain must be positive; require 1024 <= min-pixels <= max-pixels")
     if args.domain_ratios is not None and args.rows is None:
         parser.error("--domain-ratios requires --rows")
     pools = defaultdict(list)
@@ -56,7 +65,8 @@ def main():
             if row.get("data_source", domain) != domain:
                 raise ValueError("Record data_source differs from --source domain")
             converted = convert_record(dict(row, data_source=domain), index=len(pools[domain]),
-                                       image_root=args.image_root, max_pixels=args.max_pixels, image_mode=args.image_mode)
+                                       image_root=args.image_root, min_pixels=args.min_pixels,
+                                       max_pixels=args.max_pixels, image_mode=args.image_mode)
             pools[domain].append(converted)
     rng = random.Random(args.seed)
     counts = [len(pools[d]) for d in TEACHERS]

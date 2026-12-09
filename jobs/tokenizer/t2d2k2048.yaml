@@ -1,6 +1,8 @@
 # Released SAMTok-v2 codec: 2 region tokens -> one 256-d latent -> 2-level residual VQ with 2048 codes per
 # level, i.e. every mask becomes 2 discrete codes. Trained on 11.19M SA-1B images with dense masks,
-# 6 epochs at global batch 1024 (64 GPUs x 16) = 65.5k steps.
+# 6 epochs at global batch 1,024 (64 GPUs = 8 nodes x 8 GPUs x batch_size 16) = ~65.5k steps.
+# Note: jobs/tokenizer/train.py has no gradient accumulation; running on a single 8-GPU node gives GBS 128
+# (scale lr accordingly, or launch across 8 nodes with --nnodes=8 --nproc-per-node=8 for paper GBS 1,024).
 
 model:
   sam2_config_file: configs/sam2.1/sam2.1_hiera_l.yaml
@@ -27,7 +29,7 @@ data:
 
 training:
   init_from: null                # model.safetensors to start from, e.g. the released codec
-  batch_size: 16                 # images per GPU
+  batch_size: 16                 # images per GPU (64 GPUs -> GBS 1,024; 8 GPUs -> GBS 128, no grad accum)
   num_workers: 16
   max_epochs: 6
   max_steps: -1
@@ -36,8 +38,8 @@ training:
   betas: [0.9, 0.999]
   max_grad_norm: 1.0
   warmup_ratio: 0.05
-  prompt_dropout:                # from this epoch on, drop each of mask / box / point with probability p
-    enabled_after_epoch: 1
+  prompt_dropout:                # from this epoch on, drop each spatial prompt (mask/box/point)
+    enabled_after_epoch: 1       # independently with probability p, always keeping at least one
     p: 0.3
 
 checkpoint:

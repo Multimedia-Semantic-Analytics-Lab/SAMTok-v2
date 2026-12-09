@@ -19,7 +19,7 @@
 #   REGC_SETTING   zoom (default, paper) or full
 #   DGC_USE_JUDGE  Set to 1 to score DGC-Bench with OPENAI_API_KEY / OPENAI_BASE_URL
 #   DGC_JUDGE_MODEL  OpenAI-compatible judge model for DGC-Bench
-#   REGC_JUDGE_MODEL OpenAI-compatible judge model for DLC-Bench
+#   REGC_JUDGE_MODEL OpenAI-compatible judge model for DLC-Bench (default: meta-llama/Llama-3.1-8B-Instruct)
 
 set -euo pipefail
 
@@ -47,6 +47,7 @@ BATCH="${BATCH:-8}"
 PROTOCOL="${PROTOCOL:-v2}"
 PHASES="${PHASES:-res reres gres mrrs dgc regc}"
 REGC_SETTING="${REGC_SETTING:-zoom}"
+REGC_JUDGE_MODEL="${REGC_JUDGE_MODEL:-${EVAL_JUDGE_MODEL:-meta-llama/Llama-3.1-8B-Instruct}}"
 EVAL_DATA_ROOT="${EVAL_DATA_ROOT:-./eval_data}"
 COCO_TRAIN_DIR="${COCO_TRAIN_DIR:-${EVAL_DATA_ROOT}/coco2014/train2014}"
 OUT_DIR="${OUT_DIR:-./eval_out}"

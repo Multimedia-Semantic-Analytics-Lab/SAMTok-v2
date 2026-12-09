@@ -9,7 +9,7 @@ checkouts under third_parts/ (patched, then installed editable), so nothing is c
 the image itself is never modified.
 
 Usage (with the image's Python, e.g. at job start):
-    python3.13 jobs/env/setup_env.py [rl] [sft] [tokenizer] [--root DIR]
+    python3.13 jobs/env/setup_env.py [rl] [tokenizer] [--root DIR]
 """
 
 from __future__ import annotations

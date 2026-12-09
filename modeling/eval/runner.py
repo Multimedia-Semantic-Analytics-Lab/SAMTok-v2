@@ -19,7 +19,7 @@ from modeling.eval.masks import extract_mask_codes, parse_answer_part
 
 DEFAULT_CODEC_ID = "MSALabPKU/SAMTok-v2-Tokenizer"
 DEFAULT_MAX_PIXELS = 2048 * 32 * 32  # 2,097,152 px (2,048 visual tokens after 2x2 merge)
-DEFAULT_MIN_PIXELS = 3136
+DEFAULT_MIN_PIXELS = 64 * 32 * 32  # 65,536 px, the minimum in the released processor_config.json
 
 
 class SamtokEvalRunner:
@@ -63,7 +63,7 @@ class SamtokEvalRunner:
         import torch
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
-        from modeling.mopd.prompt_protocol import segmentation_template
+        from modeling.mopd.prompt_protocol import segmentation_template, stock_template
         from modeling.tokenizer import RegionTokenizer
 
         load_kwargs: dict[str, Any] = {"dtype": torch.bfloat16}
@@ -101,6 +101,10 @@ class SamtokEvalRunner:
                 self._seg_template = segmentation_template(self._base_template, student_protocol="v2")
             except ValueError:
                 self._seg_template = None
+        else:
+            # The released templates force an open <think> on segmentation prompts; "off" and "full" need the
+            # stock template so that enable_thinking takes effect.
+            self._seg_template = stock_template(self._base_template)
 
         codec = RegionTokenizer.load(self.codec_path, sam2_checkpoint=self.sam2_checkpoint)
         self.codec = codec.to(self.device).eval()
@@ -128,12 +132,14 @@ class SamtokEvalRunner:
             return text[:-1] if text.endswith("<think>\n") else text
 
         enable_thinking = is_seg and self.seg_think == "full"
+        template = {"chat_template": self._seg_template} if is_seg and self._seg_template else {}
         try:
             return self.processor.apply_chat_template(
                 messages,
                 tokenize=False,
                 add_generation_prompt=True,
                 enable_thinking=enable_thinking,
+                **template,
             )
         except TypeError:
             return self.processor.apply_chat_template(
@@ -174,9 +180,10 @@ class SamtokEvalRunner:
                 **inputs, max_new_tokens=int(max_new_tokens), do_sample=False
             )
         trimmed = generated[:, inputs["input_ids"].shape[1] :]
-        return self.processor.batch_decode(
+        texts = self.processor.batch_decode(
             trimmed, skip_special_tokens=False, clean_up_tokenization_spaces=False
         )
+        return [t.split("<|im_end|>")[0] for t in texts]
 
     def generate_single_turn(
         self,
@@ -204,10 +211,11 @@ class SamtokEvalRunner:
         """Encode binary ``(H, W)`` masks at original resolution into ``<|mt_start|>...<|mt_end|>`` strings."""
         import torch
 
+        from modeling.tokenizer.helpers import codec_pixels
+
         if not masks:
             return []
-        resized = np.array(image.resize((1024, 1024), Image.Resampling.BILINEAR))
-        pixels = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(self.device)
+        pixels = codec_pixels(image, self.device)
         mask_tensor = torch.from_numpy(np.stack([np.asarray(m, dtype=bool) for m in masks])).to(
             self.device
         )
@@ -217,25 +225,20 @@ class SamtokEvalRunner:
     def decode_codes(self, image: Image.Image, codes: Sequence[Sequence[int]]) -> np.ndarray:
         """Decode RVQ code groups into ``(N, H, W)`` uint8 binary masks at original image resolution."""
         import torch
-        import torch.nn.functional as F
+
+        from modeling.tokenizer.helpers import codec_pixels
 
         ori_w, ori_h = image.size
         if not codes:
             return np.zeros((0, ori_h, ori_w), dtype=np.uint8)
-        resized = np.array(image.resize((1024, 1024), Image.Resampling.BILINEAR))
-        pixels = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).to(self.device)
+        pixels = codec_pixels(image, self.device)
         code_tensor = torch.tensor(codes, dtype=torch.long, device=self.device).clamp_min(0)
         chunks = []
         # Decode in chunks of 16 to stay within SAM2 attention grid limits.
         for start in range(0, code_tensor.shape[0], 16):
             batch_codes = code_tensor[start : start + 16]
-            logits = self.codec.decode(pixels, [batch_codes])[0]
-            chunks.append(logits.float())
-        all_logits = torch.cat(chunks, dim=0)
-        resized_logits = F.interpolate(
-            all_logits[:, None], size=(ori_h, ori_w), mode="bilinear", align_corners=False
-        )[:, 0]
-        return (resized_logits > 0).cpu().numpy().astype(np.uint8)
+            chunks.append(self.codec.decode(pixels, [batch_codes], output_size=(ori_h, ori_w))[0])
+        return (torch.cat(chunks, dim=0) > 0).cpu().numpy().astype(np.uint8)
 
     def decode_segmentation_text(
         self,

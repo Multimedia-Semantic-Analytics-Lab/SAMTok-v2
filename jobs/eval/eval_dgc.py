@@ -96,7 +96,13 @@ def _infer_subset(args: argparse.Namespace, runner: SamtokEvalRunner, subset: st
 
 def _score_subsets(args: argparse.Namespace, subsets: list[str]) -> dict[str, Any]:
     judge = None
-    if args.use_judge:
+    if not args.use_judge:
+        print(
+            "[dgc score] lexical phrase matching only: grounded recall and precision are lower bounds of the "
+            "paper protocol, which adds an LLM synonym judge (--use-judge --judge-model ...)",
+            flush=True,
+        )
+    else:
         if not args.judge_model:
             raise ValueError("--judge-model (or EVAL_JUDGE_MODEL) is required with --use-judge")
         cache_path = args.judge_cache or (Path(args.out_dir) / "dgc_judge_cache.json")

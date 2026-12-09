@@ -1,255 +1,189 @@
 # SAMTok-v2: A Flexible-Prompt Object Tokenizer with Dense Grounded Data at Scale
 
-<p align="center">
-  <a href="https://samtok-v2.harboryuan.workers.dev/">Project Page</a> •
-  <a href="">Paper</a> •
-  <a href="https://huggingface.co/collections/MSALabPKU/samtok-v2">Hugging Face Collection</a> •
-  <a href="https://huggingface.co/datasets/MSALabPKU/DenseWorld-v2">DenseWorld-v2</a> •
-  <a href="https://huggingface.co/datasets/MSALabPKU/Re-RES">Re-RES</a> •
-  <a href="https://huggingface.co/datasets/MSALabPKU/DGC-Bench">DGC-Bench</a>
-</p>
+**SAMTok Team: ByteDance, UC Merced, PKU, WHU**
 
-SAMTok-v2 represents every image region with two discrete tokens (`<|mt_start|><|mt_XXXX|><|mt_YYYY|><|mt_end|>`), enabling an unmodified multimodal large language model (MLLM) to read and write regions through standard next-token prediction. A single checkpoint handles referring segmentation (RES / Re-RES / GRES / MRRS), dense grounded captioning (DGC), flexible-prompt region captioning (REGC), and general VQA.
+[🌐 Project Page](https://samtok-v2.harboryuan.workers.dev/) · [📂 GitHub](https://github.com/Multimedia-Semantic-Analytics-Lab/SAMTok-v2) · [📜 Paper](https://arxiv.org/abs/XXXX.XXXXX) · [🤗 Collection](https://huggingface.co/collections/MSALabPKU/samtok-v2-6b1752ff172c86ff9f674555) · [📓 Demo Notebook](notebooks/demo.ipynb)
+
+![SAMTok-v2 overview](https://samtok-v2.harboryuan.workers.dev/img/teaser.webp)
+
+SAMTok-v2 represents any image region with two discrete tokens (`<|mt_start|><|mt_XXXX|><|mt_YYYY|><|mt_end|>`), enabling unmodified Qwen3.5 and Qwen3.8 MLLMs to handle pixel-level segmentation, region understanding, dense grounded captioning, and general VQA via standard next-token prediction.
 
 ## Highlights
 
-- **Flexible-prompt object tokenizer (`t2d2k2048`).** Encodes any mask, box, or point prompt with SAM2.1 Hiera-L into a 2-level residual VQ code (2,048 codes/level) and decodes codes back into pixel masks.
-- **DenseWorld-v2.** 11.2M SA-1B images with 1.01B object masks and dense phrase-to-mask grounded captions, read via keyed TFRecords (`tfd-utils>=1.3.0`).
-- **Task experts & MOPD.** Specialized experts (RES Dr. GRPO, REGC CycleGRPO, DGC Stage-1, VQA base) are consolidated into one unified checkpoint via cold-start SFT and route-normalized multi-teacher on-policy distillation.
+- **Flexible-prompt object tokenizer (`t2d2k2048`).** Built on SAM 2.1 Hiera-L with a 2×2,048 residual VQ codebook; encodes point, box, or mask prompts into two tokens and decodes them back into pixel masks.
+- **DenseWorld-v2.** 11.2M SA-1B images with 1.01B object masks and dense phrase-to-mask grounded captions for large-scale mid-training.
+- **Task experts & MOPD.** Consolidates specialized task experts (RES, REGC, DGC, VQA) into a single unified checkpoint via cold-start SFT and multi-teacher on-policy distillation.
+- **Re-RES & DGC-Bench.** Two benchmarks for cleaned referring expression segmentation and dense grounded captioning.
 
-## Released Models & Datasets
+## News
 
-All weights and datasets are hosted under [MSALabPKU/samtok-v2](https://huggingface.co/collections/MSALabPKU/samtok-v2):
-
-### Models
-
-| Model | Backbone | RES | Re-RES | GRES | MRRS | DGC | REGC | VQA | Hugging Face |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| **SAMTok-v2-Tokenizer** | SAM2.1 Hiera-L | — | — | — | — | — | — | — | [MSALabPKU/SAMTok-v2-Tokenizer](https://huggingface.co/MSALabPKU/SAMTok-v2-Tokenizer) |
-| **SAMTok-v2-0.8B** | Qwen3.5-0.8B | 75.2 | 82.2 | 74.4 | 78.2 | 59.7 | 59.2 | 63.9 | [MSALabPKU/SAMTok-v2-0.8B](https://huggingface.co/MSALabPKU/SAMTok-v2-0.8B) |
-| **SAMTok-v2-2B** | Qwen3.5-2B | 77.1 | 83.9 | 79.3 | 80.4 | 62.2 | 60.8 | 73.0 | [MSALabPKU/SAMTok-v2-2B](https://huggingface.co/MSALabPKU/SAMTok-v2-2B) |
-| **SAMTok-v2-4B** | Qwen3.5-4B | 78.4 | 85.0 | 79.5 | 81.7 | 65.5 | 68.6 | 79.1 | [MSALabPKU/SAMTok-v2-4B](https://huggingface.co/MSALabPKU/SAMTok-v2-4B) |
-| **SAMTok-v2-9B** | Qwen3.5-9B | 79.2 | 85.8 | 80.5 | 82.3 | 64.8 | 64.9 | 80.7 | [MSALabPKU/SAMTok-v2-9B](https://huggingface.co/MSALabPKU/SAMTok-v2-9B) |
-| **SAMTok-v2-27B** | Qwen3.8-27B | 79.7 | 86.2 | 81.6 | 83.1 | 65.6 | 68.3 | 80.4 | [MSALabPKU/SAMTok-v2-27B](https://huggingface.co/MSALabPKU/SAMTok-v2-27B) |
-
-### Datasets & Benchmarks
-
-| Resource | Description | Hugging Face |
-|---|---|---|
-| **DenseWorld-v2** | 11.2M SA-1B images with 1.01B masks and dense grounded captions | [MSALabPKU/DenseWorld-v2](https://huggingface.co/datasets/MSALabPKU/DenseWorld-v2) |
-| **Re-RES** | 21,702 cleaned RefCOCO/+/g validation expressions paired with COCONut masks | [MSALabPKU/Re-RES](https://huggingface.co/datasets/MSALabPKU/Re-RES) |
-| **DGC-Bench** | 300 SA-1B + 300 COCO densely annotated images for Grounded Recall evaluation | [MSALabPKU/DGC-Bench](https://huggingface.co/datasets/MSALabPKU/DGC-Bench) |
+- **December 2026:** Released the paper, code, object tokenizer, and SAMTok-v2 models (0.8B to 27B).
 
 ## Installation
+
+Requires Python ≥ 3.10, PyTorch matching your CUDA driver, and `transformers>=5.6`:
 
 ```bash
 git clone --recurse-submodules https://github.com/Multimedia-Semantic-Analytics-Lab/SAMTok-v2.git
 cd SAMTok-v2
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu129  # match your CUDA driver
+pip install -e ".[inference]"
+pip install flash-linear-attention causal-conv1d  # optional fast kernels for Qwen3.5 / Qwen3.8
 ```
 
-- **Tokenizer, SFT & RL (NeMo-RL container):** lightweight venvs layered on `nvcr.io/nvidia/nemo-rl:v0.7.0` with no compilation:
-  ```bash
-  docker run --gpus all -it nvcr.io/nvidia/nemo-rl:v0.7.0
-  python3.13 jobs/env/setup_env.py            # builds /tmp/samtokv2_envs/{tokenizer,sft,rl}
-  ```
-  Override `SAMTOKV2_ENV_ROOT` to install elsewhere; check with `jobs/env/check_env.py`.
-- **MOPD (isolated Python 3.12 / vLLM / verl environment):**
-  ```bash
-  bash jobs/mopd/setup_env.sh                 # builds /tmp/samtok-mopd-venv, inits submodules, applies verl.patch
-  ```
-  See [envs/mopd/README.md](envs/mopd/README.md) for details.
+## Getting Started
 
-## Quick Inference
-
-Generate text with inline mask tokens from any SAMTok-v2 MLLM and decode them with `RegionTokenizer`:
+The example below runs referring segmentation and region captioning on a COCO image:
 
 ```python
-import numpy as np
+import io
+import urllib.request
+
 import torch
-import torch.nn.functional as F
 from PIL import Image
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
-from datalib.mask_tokens import text_to_codes
-from modeling.tokenizer import RegionTokenizer
+from modeling.tokenizer import RegionTokenizer, decode_masks, encode_regions
 
 model_id = "MSALabPKU/SAMTok-v2-4B"
 model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=torch.bfloat16, device_map="auto").eval()
 processor = AutoProcessor.from_pretrained(model_id)
+codec = RegionTokenizer.load("MSALabPKU/SAMTok-v2-Tokenizer").to("cuda").eval()
 
-image = Image.open("example.jpg").convert("RGB")
-messages = [{
-    "role": "user",
-    "content": [
-        {"type": "image", "image": image},
-        {"type": "text", "text": "Describe this image in detail. For each object you mention, output its segmentation mask inline, right after the phrase that refers to it."},
-    ],
-}]
-inputs = processor.apply_chat_template(
-    messages, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt"
-).to(model.device)
-output = model.generate(**inputs, max_new_tokens=1024)
-text = processor.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=False)
 
-# Decode mask tokens back to binary masks at the original image resolution
-codec = RegionTokenizer.load("MSALabPKU/SAMTok-v2-Tokenizer").to(model.device).eval()
-codes = text_to_codes(text)
-if codes:
-    pixel_values = torch.from_numpy(np.array(image.resize((1024, 1024)))).permute(2, 0, 1)[None].to(model.device)
-    logits = codec.decode(pixel_values, [torch.tensor(codes, dtype=torch.long, device=model.device)])[0]
-    masks = F.interpolate(logits[:, None], size=(image.height, image.width), mode="bilinear", align_corners=False)[:, 0] > 0
+def ask(image, question, max_new_tokens=1024, **template_kwargs):
+    messages = [{"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": question}]}]
+    inputs = processor.apply_chat_template(
+        messages, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt",
+        **template_kwargs,
+    ).to(model.device)
+    output = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+    text = processor.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=False)
+    return text.split("<|im_end|>")[0]
+
+
+url = "http://images.cocodataset.org/val2017/000000039769.jpg"
+image = Image.open(io.BytesIO(urllib.request.urlopen(url).read())).convert("RGB")
+
+# Referring segmentation
+answer = ask(image, "Segment one COCO instance: the cat on the left")
+masks = decode_masks(codec, image, answer)  # (1, H, W) bool
+
+# Region captioning
+region = encode_regions(codec, image, masks=masks)[0]
+caption = ask(image, f"Describe the region {region} in detail.", enable_thinking=False, max_new_tokens=512)
 ```
 
-## Data Format
+For point or box inputs to the MLLM, first decode to a mask and re-encode it:
 
-Images and dense annotations use keyed TFRecords read with [tfd-utils](https://github.com/HarborYuan/tfd-utils) (`>=1.3.0`). A TFRecord pool is specified as `'<dir>/*.tfrecord'` or `'<dir>/*.tfrecord::<index>'`; indices built on another mount can be rebased once with `jobs/data/rebase_index.py`. See [docs/conventions.md](docs/conventions.md).
-
-## Training Pipeline
-
-The training pipeline follows the exact multi-stage order in Appendix A of the paper:
-
-```
-Stage 0: Object Tokenizer (t2d2k2048, frozen thereafter)
-   └─> Stage 1: Mid-Training (DenseWorld-v2 DGC + Honey VQA; also serves as DGC Expert)
-          ├──> Stage 2a: Joint SFT (~3.4M multi-task mixture) ──────────────────────┐
-          └──> Stage 2a: Expert-SFT ──> RES Expert (Dr. GRPO)                       │
-               + REGC Expert (CycleGRPO) + DGC Expert (Stage 1) + VQA Expert (Base) │
-                                                    │                               ▼
-                                                    └──> Stage 2b: Cold-Start SFT (~80K expert responses)
-                                                                        │
-                                                                        ▼
-                                                         Stage 2b: MOPD (~100K prompts, 4 experts) ──> SAMTok-v2
+```python
+mask = decode_masks(codec, image, encode_regions(codec, image, boxes=[[14, 57, 316, 474]])[0])  # or points=[[[x, y]]]
+region = encode_regions(codec, image, masks=mask)[0]
 ```
 
-### Stage 0: Object Tokenizer (`t2d2k2048`)
-
-Freezes SAM2.1 Hiera-L image/prompt encoders and trains the region transformer, MLP, mask decoder, and 2x2048 RVQ (6 epochs, lr `8e-5`, global batch 1,024, prompt dropout `0.3` after epoch 1). Frozen for all subsequent stages.
+See the [interactive demo notebook](notebooks/demo.ipynb) (also in [Colab](https://colab.research.google.com/github/Multimedia-Semantic-Analytics-Lab/SAMTok-v2/blob/main/notebooks/demo.ipynb)) for executed visual outputs across RES, GRES, MRRS, DGC, REGC, and VQA, or run the CLI demo:
 
 ```bash
-export SAM2_CKPT_PATH="$PRETRAINED_DIR/sam2.1_hiera_large.pt"
-export SA1B_IMAGE_DIR="$DATA_DIR/images"
-export DENSE_LABEL_DIR="$DATA_DIR/annotations"
-
-/tmp/samtokv2_envs/tokenizer/bin/python -m torch.distributed.run --nproc-per-node=8 \
-    jobs/tokenizer/train.py --config jobs/tokenizer/t2d2k2048.yaml checkpoint.output_dir="$OUT_DIR/tokenizer"
+python jobs/demo/run.py --model MSALabPKU/SAMTok-v2-4B --out demo_out
 ```
 
-### Stage 1: Mid-Training (DGC Expert)
+## Models
 
-Extends the MLLM vocabulary with 4,098 mask tokens (`jobs/sft/add_mask_tokens.py`), encodes dense grounded captions (`jobs/data/build_dgc.py`) and general VQA (`jobs/data/build_honey.py`, benchmark images in `datalib/exclusions/` filtered out), and runs packed Megatron-Bridge SFT (5,120 seq len, global batch 256, ~23K steps / 1 pass over ~11.2M SA-1B DGC + 106K COCO DGC + 969K VQA, lr `1e-5`, vision frozen). The Stage 1 checkpoint also serves directly as the **DGC Expert**. See [docs/sft.md](docs/sft.md).
+Main results across benchmarks (Table 2 of the paper, 0–100 scale; see [docs/eval.md](docs/eval.md) for metric details):
 
-```bash
-/tmp/samtokv2_envs/tokenizer/bin/python -m torch.distributed.run --nproc-per-node=8 \
-    jobs/data/build_dgc.py --tokenizer "$TOKENIZER_DIR" --sam2-checkpoint "$SAM2_CKPT_PATH" \
-    --images "$DATA_DIR/images/*.tfrecord" --annotations "$DATA_DIR/annotations/*.tfrecord" --out "$DATA_DIR/dgc"
-cat "$DATA_DIR/dgc/parts"/*.jsonl > "$DATA_DIR/stage1.jsonl"
+| Model | Base model | RES | Re-RES | GRES | MRRS | DGC | REGC | VQA |
+|:---|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| [SAMTok-v2-0.8B](https://huggingface.co/MSALabPKU/SAMTok-v2-0.8B) | [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) | 75.2 | 82.2 | 74.4 | 78.2 | 59.7 | 59.2 | 63.9 |
+| [SAMTok-v2-2B](https://huggingface.co/MSALabPKU/SAMTok-v2-2B) | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) | 77.1 | 83.9 | 79.3 | 80.4 | 62.2 | 60.8 | 73.0 |
+| [SAMTok-v2-4B](https://huggingface.co/MSALabPKU/SAMTok-v2-4B) | [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) | 78.4 | 85.0 | 79.5 | 81.7 | 65.5 | 68.6 | 79.1 |
+| [SAMTok-v2-9B](https://huggingface.co/MSALabPKU/SAMTok-v2-9B) | [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) | 79.2 | 85.8 | 80.5 | 82.3 | 64.8 | 64.9 | 80.7 |
+| [SAMTok-v2-27B](https://huggingface.co/MSALabPKU/SAMTok-v2-27B) | [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | 79.7 | 86.2 | 81.6 | 83.1 | 65.6 | 68.3 | 80.4 |
 
-BASE_MODEL="Qwen/Qwen3.5-4B" TRAIN_DATA="$DATA_DIR/stage1.jsonl" \
-IMAGE_GLOBS="$DATA_DIR/images/*.tfrecord" OUT="$OUT_DIR/stage1_4b" SIZE="4b" \
-    bash jobs/sft/stage1.sh
-```
+[SAMTok-v2-Tokenizer](https://huggingface.co/MSALabPKU/SAMTok-v2-Tokenizer) mask reconstruction IoU across six prompt types (Table 1 of the paper):
 
-### Stage 2a: Task Experts
+| Tokenizer | Point | Box | Mask | Point + Box | Point + Mask | Box + Mask |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| SAMTok | 5.6 | 12.3 | 22.7 | 14.8 | 40.6 | 71.2 |
+| SAMTok-v2 | 62.6 | 67.7 | 70.9 | 69.6 | 71.9 | 71.8 |
 
-Branching from the Stage 1 checkpoint:
-- **Joint SFT & Expert-SFT** ([docs/sft.md](docs/sft.md)): Train on the ~3.4M multi-task mixture (LoRA `r=256, alpha=512` + new vocab rows, lr `2e-5`, batch 64, 8K packed, 1 epoch). Joint SFT initializes the Stage 2b student; Expert-SFT initializes the RES Expert RL run:
-  ```bash
-  STAGE1_MODEL="$OUT_DIR/stage1_4b/checkpoints/iter_23000/hf" \
-  TRAIN_DATA="$DATA_DIR/stage2_joint.jsonl" IMAGE_GLOBS="$DATA_DIR/images/*.tfrecord" \
-  OUT="$OUT_DIR/stage2a_joint_4b" SIZE="4b" \
-      bash jobs/sft/stage2_joint.sh
-  ```
-- **RES Expert (Dr. GRPO)** ([docs/rl.md](docs/rl.md)): RL on fixed-mix batches of 32 prompts (8 RES + 6 pos GRES + 6 no-target GRES + 12 MRRS), 8 rollouts/prompt, lr `1e-6`, KL `0.005`, clip `[0.2, 0.28]`, 96 steps, scored online by `modeling.rl.codec_server`:
-  ```bash
-  python jobs/rl/prepare_data.py \
-      --res "$DATA_DIR/res.jsonl" --gres-target "$DATA_DIR/gres_pos.jsonl" \
-      --gres-notarget "$DATA_DIR/gres_notarget.jsonl" --mrrs "$DATA_DIR/mrrs.jsonl" \
-      --image-mode keys --steps 96 --batch 32 --mix 8,6,6,12 --out "$DATA_DIR/rl_res"
+## Data and Benchmarks
 
-  MODEL_PATH="$OUT_DIR/expert_sft_hf" DATA_DIR="$DATA_DIR/rl_res" \
-  CKPTS_DIR="$OUT_DIR/res_expert_rl" MOPD_IMAGE_GLOBS='["'"$DATA_DIR"'/images/*.tfrecord"]' \
-      bash jobs/rl/grpo_res.sh
-  ```
-- **REGC Expert (CycleGRPO):** Trained with the external CycleGRPO framework on COCO-DGC and DAM crop examples (6 outer x 8 inner samples, global batch 128, lr `1e-6`, frozen tokenizer).
-- **DGC Expert & VQA Expert:** Stage 1 checkpoint and same-size base model (with aligned shared vocabulary), respectively.
+| Dataset | Content |
+|:---|:---|
+| [DenseWorld-v2](https://huggingface.co/datasets/MSALabPKU/DenseWorld-v2) | 11.2M SA-1B images with 1.01B masks and dense phrase-to-mask grounded captions |
+| [Re-RES](https://huggingface.co/datasets/MSALabPKU/Re-RES) | 21,702 cleaned RefCOCO/+/g validation expressions paired with COCONut masks |
+| [DGC-Bench](https://huggingface.co/datasets/MSALabPKU/DGC-Bench) | 300 SA-1B + 300 COCO images with dense reference captions and object pools |
 
-### Stage 2b: Cold-Start SFT & Multi-Teacher On-Policy Distillation (MOPD)
-
-1. **Cold-Start SFT** ([docs/sft.md](docs/sft.md)): Fine-tunes the Joint SFT checkpoint on ~80K expert-generated responses (~20K/expert; LoRA `r=128, alpha=256`, lr `1e-5`, batch 64, max length 12K, 1 epoch, merge LoRA before MOPD):
-   ```bash
-   JOINT_MODEL="$OUT_DIR/stage2a_joint_4b/hf" TRAIN_DATA="$DATA_DIR/coldstart_80k.jsonl" \
-   IMAGE_GLOBS="$DATA_DIR/images/*.tfrecord" OUT="$OUT_DIR/stage2b_coldstart_4b" SIZE="4b" \
-       bash jobs/sft/stage2_coldstart.sh
-   ```
-2. **MOPD** ([docs/mopd.md](docs/mopd.md)): Distills all 4 experts on student rollouts over ~100K prompts (15K RES, 24K GRES, 30K MRRS, 16K REGC, 6K VQA, 9K DGC) using the route-normalized PPO clipped reverse-KL objective (batch 128, lr `1e-6`, 1 epoch):
-   ```bash
-   python jobs/mopd/prepare.py \
-       --source res="$DATA_DIR/res.jsonl" --source gres="$DATA_DIR/gres.jsonl" \
-       --source mrrs="$DATA_DIR/mrrs.jsonl" --source region_caption="$DATA_DIR/caption.jsonl" \
-       --source vqa="$DATA_DIR/vqa.jsonl" --source dgc="$DATA_DIR/dgc.jsonl" \
-       --image-mode keys --rows 100000 --out "$DATA_DIR/mopd_100k"
-
-   cp jobs/mopd/env.example.sh jobs/mopd/paths.local.env
-   # Edit jobs/mopd/paths.local.env with STUDENT_MODEL, *_TEACHER_MODEL, DATA_DIR, and MOPD_IMAGE_GLOBS
-   bash jobs/mopd/train.sh --dry-run          # 4B default (or train_08b.sh / train_2b.sh / train_9b.sh)
-   bash jobs/mopd/train.sh --preflight-only
-   bash jobs/mopd/train.sh
-   bash jobs/mopd/export.sh "$CKPTS_DIR/global_step_100" "$OUT_DIR/samtokv2_4b_hf"
-   ```
+SA-1B images are obtained separately from [Meta AI](https://ai.meta.com/datasets/segment-anything/). Data and TFRecord formats (`tfd-utils`) are documented in [docs/conventions.md](docs/conventions.md).
 
 ## Evaluation
 
-Evaluate any Hugging Face checkpoint (`MSALabPKU/SAMTok-v2-{0.8B,2B,4B,9B,27B}`) or local model on the paper's benchmark suite (see [docs/eval.md](docs/eval.md) for all flags, prompt protocols, and optional OpenAI-compatible LLM judge configuration):
+Install the evaluation extra and prepare data per [docs/eval.md](docs/eval.md#setup-and-data):
 
 ```bash
-# Re-RES directly from Hugging Face (or local tfd-utils TFRecords)
-python jobs/eval/eval_seg.py --task reres --model MSALabPKU/SAMTok-v2-4B \
-    --codec MSALabPKU/SAMTok-v2-Tokenizer --data-dir MSALabPKU/Re-RES --out-dir "$OUT_DIR/reres"
+pip install -e ".[inference,eval]"
 
-# RES / GRES / MRRS
-python jobs/eval/eval_seg.py --task res  --model MSALabPKU/SAMTok-v2-4B --data-dir "$EVAL_DATA_ROOT/refcoco"  --image-dir "$COCO_TRAIN_DIR" --out-dir "$OUT_DIR/res"
-python jobs/eval/eval_seg.py --task gres --model MSALabPKU/SAMTok-v2-4B --data-dir "$EVAL_DATA_ROOT/grefcoco" --image-dir "$COCO_TRAIN_DIR" --out-dir "$OUT_DIR/gres"
-python jobs/eval/eval_seg.py --task mrrs --model MSALabPKU/SAMTok-v2-4B --data-dir "$EVAL_DATA_ROOT/mrrs"     --image-dir "$COCO_TRAIN_DIR" --out-dir "$OUT_DIR/mrrs"
+# Single benchmark (RES on RefCOCO/+/g)
+python jobs/eval/eval_seg.py --task res --model MSALabPKU/SAMTok-v2-4B \
+    --data-dir "$EVAL_DATA_ROOT/refcoco" --image-dir "$COCO_TRAIN_DIR" --out-dir out/res
 
-# DGC-Bench (offline lexical/mask metrics + optional LLM judge via OPENAI_API_KEY / OPENAI_BASE_URL)
-python jobs/eval/eval_dgc.py --model MSALabPKU/SAMTok-v2-4B --data-dir MSALabPKU/DGC-Bench --out-dir "$OUT_DIR/dgc"
-
-# REGC (DLC-Bench zoom-in crop / full-image)
-python jobs/eval/eval_regc.py --model MSALabPKU/SAMTok-v2-4B --data-dir "$EVAL_DATA_ROOT/DLC-Bench" --setting zoom --out-dir "$OUT_DIR/regc"
-
-# Run the full suite across multiple GPUs
-MODEL=MSALabPKU/SAMTok-v2-4B EVAL_DATA_ROOT="$EVAL_DATA_ROOT" COCO_TRAIN_DIR="$COCO_TRAIN_DIR" \
-OUT_DIR="$OUT_DIR/eval_4b" bash jobs/eval/run_all.sh --dry-run
+# Full suite (RES, Re-RES, GRES, MRRS, DGC-Bench, REGC) on 8 GPUs
+MODEL=MSALabPKU/SAMTok-v2-4B EVAL_DATA_ROOT=/path/to/eval_data COCO_TRAIN_DIR=/path/to/coco2014/train2014 \
+RERES_SOURCE=/path/to/Re-RES DGC_SOURCE=/path/to/DGC-Bench \
+OUT_DIR=out/samtok_v2_4b bash jobs/eval/run_all.sh
 ```
 
-Object tokenizer reconstruction is evaluated with `jobs/tokenizer/eval.py`; general VQA (DocVQA, MMBench, MME, MMMU, RealWorldQA, SEED-Bench) uses [VLMEvalKit](https://github.com/open-compass/VLMEvalKit).
+See [docs/eval.md](docs/eval.md) for all tasks, LLM judge options, tokenizer evaluation (`jobs/tokenizer/benchmark.py`), and General VQA ([VLMEvalKit](https://github.com/open-compass/VLMEvalKit)). Because models run in `bf16`, scores may vary slightly (<1 point on segmentation) across GPU architectures and batch sizes.
+
+## Training
+
+SFT stages use [ms-swift](https://github.com/modelscope/ms-swift) ([envs/megatron](envs/megatron/README.md) for Stage 1, [envs/swift](envs/swift/README.md) for Stage 2); tokenizer and RL stages layer on the [NeMo-RL](https://github.com/NVIDIA-NeMo/RL) container (`python3.13 jobs/env/setup_env.py`); MOPD uses an isolated `verl` + `vLLM` environment ([envs/mopd](envs/mopd/README.md)).
+
+| Stage | Description | Code | Guide |
+|:---|:---|:---|:---|
+| 0. Object tokenizer | `t2d2k2048` on SA-1B (frozen afterwards) | `jobs/tokenizer/` | `jobs/tokenizer/t2d2k2048.yaml` |
+| 1. Mid-training | DenseWorld-v2 DGC + VQA replay (also serves as DGC Expert) | `jobs/data/`, `jobs/sft/stage1.sh` | [docs/sft.md](docs/sft.md) |
+| 2a. Experts | Joint SFT, Expert-SFT, and RES Expert (Dr. GRPO) | `jobs/sft/stage2_joint.sh`, `jobs/rl/` | [docs/sft.md](docs/sft.md), [docs/rl.md](docs/rl.md) |
+| 2b. Integration | Cold-start SFT on expert responses, then MOPD | `jobs/sft/stage2_coldstart.sh`, `jobs/mopd/` | [docs/sft.md](docs/sft.md), [docs/mopd.md](docs/mopd.md) |
+
+The REGC Expert (CycleGRPO) is trained externally; the VQA Expert is the same-size base model.
+
+Stage 0 tokenizer example (8 GPUs):
+
+```bash
+export SAM2_CKPT_PATH=/path/to/sam2.1_hiera_large.pt
+export SA1B_IMAGE_DIR=/path/to/sa1b/images
+export DENSE_LABEL_DIR=/path/to/sa1b/annotations
+/tmp/samtokv2_envs/tokenizer/bin/python -m torch.distributed.run --nproc-per-node=8 \
+    jobs/tokenizer/train.py --config jobs/tokenizer/t2d2k2048.yaml checkpoint.output_dir=out/tokenizer
+```
 
 ## Repository Structure
 
-```
+```text
 SAMTok-v2/
-├── pyproject.toml           # NeMo-RL layered runtime extras (tokenizer, sft, rl)
-├── datalib/                 # tfd-utils TFRecord readers, mask tokens, SFT packing, MOPD/RL image schemes
 ├── modeling/
-│   ├── tokenizer/           # Stage 0: RegionTokenizer (SAM2 region encoder, residual VQ, mask losses)
-│   ├── sft.py, data.py, packing.py  # Stage 1 / 2a / 2b: Megatron-Bridge packed SFT
-│   ├── rl/                  # Stage 2a: Dr. GRPO reward, GPU codec HTTP server, MRRS slot dataset
-│   ├── mopd/                # Stage 2b: MOPD prompt protocol, VQA vocab guards, preflight, resume
-│   └── eval/                # Evaluation: RES, Re-RES, GRES, MRRS, DGC-Bench, REGC metrics & runners
-├── jobs/
-│   ├── env/                 # NeMo-RL environment builder and sanity check
-│   ├── tokenizer/           # Stage 0 training and reconstruction eval
-│   ├── data/                # DGC / Honey builders, length indexer, TFRecord index rebasing
-│   ├── sft/                 # Mask-token init, Stage-1 Mid-Training, Stage-2a/2b SFT launchers
-│   ├── rl/                  # Stage 2a RES Expert RL data prep and Dr. GRPO launcher
-│   ├── mopd/                # Stage 2b MOPD env, data prep, training recipes, export, inference
-│   ├── eval/                # Paper benchmark CLI entrypoints and multi-GPU runner
-│   └── board/               # Lightweight SQLite + HTML training monitor
-├── envs/mopd/               # Isolated Python 3.12 / vLLM / verl environment manifest
-├── docs/                    # conventions.md, sft.md, rl.md, mopd.md, eval.md
-├── tests/                   # CPU unit tests (tfd-utils, rl, mopd, eval)
-└── third_parts/             # sam2, verl (+ verl.patch)
+│   ├── tokenizer/   # object tokenizer (SAM 2 region encoder, residual VQ) and helpers
+│   ├── swift/       # ms-swift plugins for Stage 1 & Stage 2 SFT
+│   ├── rl/          # Dr. GRPO reward and GPU tokenizer server
+│   ├── mopd/        # MOPD prompt protocol, vocabulary guards, preflight checks
+│   └── eval/        # benchmark datasets, prompts, metrics, and runner
+├── datalib/         # TFRecord readers, mask-token format, MOPD data
+├── jobs/            # entry points: demo, tokenizer, data, sft, rl, mopd, eval
+├── notebooks/       # interactive demo notebook with executed outputs
+├── docs/            # data conventions and per-stage guides
+├── envs/            # pinned environments: megatron, swift, mopd
+├── assets/          # visual case examples
+└── third_parts/     # SAM 2 and verl submodules (+ verl.patch)
 ```
+
+## License
+
+Released under the [Apache 2.0 License](LICENSE). Built on [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/LICENSE), [Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/LICENSE), and [SAM 2.1](https://github.com/facebookresearch/sam2/blob/main/LICENSE) (all Apache 2.0).
+
+## Acknowledgements
+
+SAMTok-v2 builds on [SAMTok](https://github.com/bytedance/Sa2VA/tree/main/projects/samtok), [SAM 2](https://github.com/facebookresearch/sam2), [Qwen3.5 / Qwen3.8](https://huggingface.co/Qwen), [DenseWorld-1M](https://arxiv.org/abs/2506.24102), [COCONut](https://github.com/bytedance/coconut_cvpr2024), [Describe Anything](https://github.com/NVlabs/describe-anything), [tfd-utils](https://github.com/HarborYuan/tfd-utils), [ms-swift](https://github.com/modelscope/ms-swift), [Megatron-LM](https://github.com/NVIDIA/Megatron-LM), [NeMo-RL](https://github.com/NVIDIA-NeMo/RL), [verl](https://github.com/verl-project/verl), and [VLMEvalKit](https://github.com/open-compass/VLMEvalKit).
 
 ## Citation
 
@@ -263,15 +197,7 @@ SAMTok-v2/
              Wang, Jiacong and Shi, Qingyu and Gong, Dengxian and Hu, Zhengdong and
              Wu, Yuanzheng and Wang, Zhuochen and Peng, Bingyue and
              Yang, Ming-Hsuan and Li, Xiangtai},
-  journal = {arXiv preprint},
+  journal = {arXiv preprint arXiv:XXXX.XXXXX},
   year    = {2026}
 }
 ```
-
-## License
-
-This project is released under the [Apache License 2.0](LICENSE).
-
-## Acknowledgements
-
-SAMTok-v2 builds on [SAM2](https://github.com/facebookresearch/sam2), [Qwen3.5](https://huggingface.co/Qwen), [tfd-utils](https://github.com/HarborYuan/tfd-utils), [Megatron-LM](https://github.com/NVIDIA/Megatron-LM), [Megatron-Bridge](https://github.com/NVIDIA-NeMo/Megatron-Bridge), [NeMo-RL](https://github.com/NVIDIA-NeMo/RL), [verl](https://github.com/verl-project/verl), and [VLMEvalKit](https://github.com/open-compass/VLMEvalKit).

@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 from pycocotools import mask as mask_utils
 
-# --- Segmentation evaluation protocols (Appendix C.2, Table 6) ---
+# --- Segmentation evaluation protocols (Appendix C.2) ---
 
 RES_PROMPT_V2 = "Segment one COCO instance: {phrase}"
 RES_PROMPT_STD = "Please segment {phrase} in this image."

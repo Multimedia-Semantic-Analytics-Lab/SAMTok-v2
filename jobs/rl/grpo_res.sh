@@ -11,7 +11,7 @@
 #   - Vision tower frozen; companion codec server runs modeling.rl.codec_server on CODEC_GPU.
 #
 # Usage:
-#   MODEL_PATH="$OUT_DIR/expert_sft_hf" DATA_DIR="$DATA_DIR/rl_res" CKPTS_DIR="$OUT_DIR/res_expert_rl" \
+#   MODEL_PATH="$OUT_DIR/expert_sft_4b/merged" DATA_DIR="$DATA_DIR/rl_res" CKPTS_DIR="$OUT_DIR/res_expert_rl" \
 #       MOPD_IMAGE_GLOBS='["/path/to/images/*.tfrecord"]' \
 #       bash jobs/rl/grpo_res.sh [--dry-run] [extra Hydra overrides...]
 set -euo pipefail
@@ -50,6 +50,8 @@ TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE:-32}
 PPO_MINI_BATCH_SIZE=${PPO_MINI_BATCH_SIZE:-32}
 MAX_PROMPT_LENGTH=${MAX_PROMPT_LENGTH:-1024}
 MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-256}
+MIN_PIXELS=${MIN_PIXELS:-4096}
+MAX_PIXELS=${MAX_PIXELS:-2097152}
 ACTOR_LR=${ACTOR_LR:-1e-6}
 KL_LOSS_COEF=${KL_LOSS_COEF:-0.005}
 ENTROPY_COEFF=${ENTROPY_COEFF:-0}
@@ -65,8 +67,18 @@ DATA_SHUFFLE=${DATA_SHUFFLE:-False}
 SAVE_FREQ=${SAVE_FREQ:-32}
 MICRO_BATCH=${MICRO_BATCH:-8}
 ROLLOUT_GPU_MEM_UTIL=${ROLLOUT_GPU_MEM_UTIL:-0.3}
-ENABLE_THINKING=${ENABLE_THINKING:-False}
+# Paper RES Expert uses adaptive <think> rollouts + think-aware reward parsing;
+# set ENABLE_THINKING=False for nothink RL.
+ENABLE_THINKING=${ENABLE_THINKING:-True}
 USE_SLOT_DATASET=${USE_SLOT_DATASET:-1}
+
+THINK_ON=0
+case "${ENABLE_THINKING,,}" in
+    true|1|yes) THINK_ON=1 ;;
+    false|0|no) THINK_ON=0 ;;
+    *) echo "ENABLE_THINKING must be True or False, got '${ENABLE_THINKING}'" >&2; exit 2 ;;
+esac
+export SAMTOK_REWARD_THINK=${SAMTOK_REWARD_THINK:-${THINK_ON}}
 
 export PYTHONPATH="${VERL_ROOT}:${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export VERL_IMAGE_SCHEME_MODULES=datalib.mopd_images
@@ -92,8 +104,10 @@ ARGS=(
     data.truncation=error
     data.image_key=images
     data.image_patch_size=16
+    ++data.mm_processor_kwargs.size.shortest_edge=${MIN_PIXELS}
+    ++data.mm_processor_kwargs.size.longest_edge=${MAX_PIXELS}
     data.shuffle=${DATA_SHUFFLE}
-    +data.apply_chat_template_kwargs.enable_thinking=${ENABLE_THINKING}
+    ++data.apply_chat_template_kwargs.enable_thinking=${ENABLE_THINKING}
     reward.custom_reward_function.path="${REPO_ROOT}/modeling/rl/reward.py"
     reward.custom_reward_function.name=compute_score
     actor_rollout_ref.model.path="${MODEL_PATH}"
@@ -163,10 +177,19 @@ if [[ ${USE_SLOT_DATASET} == 1 ]]; then
     )
 fi
 
-COMMAND=("${RL_PYTHON}" -m modeling.rl.main "${ARGS[@]}" "$@")
+CODEC_ARGS=(--rows "${ROWS_FILE}" --codec "${SAMTOK_CODEC}" --port "${CODEC_PORT}")
+if [[ -n ${SAM2_CKPT_PATH} ]]; then
+    CODEC_ARGS+=(--sam2-checkpoint "${SAM2_CKPT_PATH}")
+fi
+if [[ ${SAMTOK_REWARD_THINK} == 1 ]]; then
+    CODEC_ARGS+=(--think)
+fi
 
 if [[ ${MODE} == dry-run ]]; then
-    printf 'RES Expert Dr. GRPO command (codec server starts on GPU %s port %s at launch):\n' "${CODEC_GPU}" "${CODEC_PORT}"
+    printf 'RES Expert Dr. GRPO command (codec server on GPU %s port %s, SAMTOK_REWARD_THINK=%s, adaptive_template=%s):\n' \
+        "${CODEC_GPU}" "${CODEC_PORT}" "${SAMTOK_REWARD_THINK}" "${THINK_ON}"
+    printf 'codec_server: '; printf '%q ' "${CODEC_PYTHON}" -m modeling.rl.codec_server "${CODEC_ARGS[@]}"; printf '\n'
+    COMMAND=("${RL_PYTHON}" -m modeling.rl.main "${ARGS[@]}" "$@")
     printf '%q ' "${COMMAND[@]}"; printf '\n'
     exit 0
 fi
@@ -176,14 +199,26 @@ fi
 [[ -f ${ROWS_FILE} ]] || { echo "Missing ROWS_FILE: ${ROWS_FILE}" >&2; exit 1; }
 mkdir -p "${CKPTS_DIR}"
 
+if (( THINK_ON )); then
+    # Render the adaptive segmentation template ending at '<think>' (not stock '<think>\n')
+    # so the policy decides per prompt whether to emit reasoning tokens.
+    RUNTIME="${CKPTS_DIR}/runtime"
+    mkdir -p "${RUNTIME}"
+    "${RL_PYTHON}" -m modeling.mopd.prompt_protocol \
+        --model "${MODEL_PATH}" --student-protocol v2 --output "${RUNTIME}/chat_template.jinja"
+    TEMPLATE=$("${RL_PYTHON}" -c \
+        'import sys; from hydra.core.override_parser.types import QuotedString, Quote; from hydra.core.override_parser.overrides_parser import OverridesParser; text=open(sys.argv[1]).read(); quoted=QuotedString(text, Quote.single).with_quotes(); assert OverridesParser.create().parse_override("x="+quoted).value()==text; print(quoted)' \
+        "${RUNTIME}/chat_template.jinja")
+    ARGS+=("actor_rollout_ref.model.custom_chat_template=${TEMPLATE}")
+fi
+
+COMMAND=("${RL_PYTHON}" -m modeling.rl.main "${ARGS[@]}" "$@")
+
 if ! curl -sf "http://127.0.0.1:${CODEC_PORT}/health" >/dev/null; then
-    CODEC_ARGS=(--rows "${ROWS_FILE}" --codec "${SAMTOK_CODEC}" --port "${CODEC_PORT}")
-    if [[ -n ${SAM2_CKPT_PATH} ]]; then
-        CODEC_ARGS+=(--sam2-checkpoint "${SAM2_CKPT_PATH}")
-    fi
     (
         cd "${REPO_ROOT}"
-        exec setsid env CUDA_VISIBLE_DEVICES="${CODEC_GPU}" "${CODEC_PYTHON}" -m modeling.rl.codec_server \
+        exec setsid env CUDA_VISIBLE_DEVICES="${CODEC_GPU}" SAMTOK_REWARD_THINK="${SAMTOK_REWARD_THINK}" \
+            "${CODEC_PYTHON}" -m modeling.rl.codec_server \
             "${CODEC_ARGS[@]}" > "${CKPTS_DIR}/codec_server.log" 2>&1
     ) &
     CODEC_PID=$!

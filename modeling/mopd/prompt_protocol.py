@@ -9,9 +9,7 @@ if __package__ in (None, ''):
 from modeling.mopd.legacy_template import segmentation_template as _legacy_segmentation_template
 
 
-def segmentation_template(template, student_protocol='v2'):
-    """Support original, opt-in-thinking 0.8B/2B and newer Qwen3.5 layouts."""
-    detection = '''{%- set seg = namespace(active=false) %}
+_DETECTION = '''{%- set seg = namespace(active=false) %}
 {%- for m in messages if m.role == 'user' %}
     {%- set c = render_content(m.content, false) %}
     {%- if m.samtok_seg | default(false) or 'Segment one COCO instance:' in c or 'Segment all matching COCO instances, or say none:' in c or 'Always output a mask.' in c %}
@@ -19,19 +17,35 @@ def segmentation_template(template, student_protocol='v2'):
     {%- endif %}
 {%- endfor %}
 '''
-    # Cold-start exports can already contain our adaptive template. Recover
-    # its base only when regenerating it produces an exact match.
+
+
+def stock_template(template):
+    """The Qwen template without the adaptive segmentation rewrite; unchanged if it has none.
+
+    Released checkpoints ship the adaptive template, in which segmentation prompts always end at an open
+    ``<think>`` whatever ``enable_thinking`` says; the stock template honours ``enable_thinking``.
+    """
+    if _DETECTION not in template:
+        return template
+    # Recover the base only when regenerating it produces an exact match.
+    base = template.replace(_DETECTION, '', 1)
+    base = base.replace('{%- if seg.active or ', '{%- if ', 1)
+    for protocol, suffix in (('v2', '<think>'), ('old', '<think>\\n\\n</think>\\n\\n')):
+        prefix = "{%- if seg.active %}\n        {{- '" + suffix + "' }}\n    {%- elif "
+        if prefix in base:
+            base = base.replace(prefix, '{%- if ', 1)
+            if segmentation_template(base, protocol) == template:
+                return base
+            break
+    raise ValueError('Unexpected adaptive Qwen template; refusing an unverified rewrite')
+
+
+def segmentation_template(template, student_protocol='v2'):
+    """Support original, opt-in-thinking 0.8B/2B and newer Qwen3.5 layouts."""
+    detection = _DETECTION
+    # Cold-start exports can already contain our adaptive template.
     if detection in template:
-        base = template.replace(detection, '', 1)
-        base = base.replace('{%- if seg.active or ', '{%- if ', 1)
-        for protocol, suffix in (('v2', '<think>'), ('old', '<think>\\n\\n</think>\\n\\n')):
-            prefix = "{%- if seg.active %}\n        {{- '" + suffix + "' }}\n    {%- elif "
-            if prefix in base:
-                base = base.replace(prefix, '{%- if ', 1)
-                if segmentation_template(base, protocol) == template:
-                    return segmentation_template(base, student_protocol)
-                break
-        raise ValueError('Unexpected adaptive Qwen template; refusing an unverified rewrite')
+        return segmentation_template(stock_template(template), student_protocol)
     history = '{%- if preserve_thinking is undefined or preserve_thinking is true or loop.index0 > ns.last_query_index %}'
     opt_in = '{%- if enable_thinking is defined and enable_thinking is true %}'
     if history not in template and opt_in not in template:

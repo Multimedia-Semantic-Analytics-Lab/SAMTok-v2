@@ -419,8 +419,11 @@ def load_reres_samples(
         for idx, row in enumerate(ds):
             row_dict = dict(row)
             key = str(row_dict.get("key", row_dict.get("image_id", idx)))
-            if "image" in row_dict and row_dict["image"] is not None:
-                embedded[key] = row_dict["image"]
+            image = row_dict.get("image")
+            if isinstance(image, str):  # a COCO file name, resolved against --image-dir
+                embedded[key] = _resolve_image_path(image, image_dir)
+            elif image is not None:
+                embedded[key] = image
             samples.extend(
                 _flatten_reres_record(
                     row_dict,

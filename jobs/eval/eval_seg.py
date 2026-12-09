@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.seg_think is None:
         args.seg_think = "open" if args.protocol == "v2" else "off"
     if args.max_new_tokens is None:
-        args.max_new_tokens = 512 if args.seg_think != "off" else 128
+        args.max_new_tokens = {"open": 1024, "full": 512, "off": 128}[args.seg_think]
 
     splits = _resolve_splits(args.task, args.splits)
 

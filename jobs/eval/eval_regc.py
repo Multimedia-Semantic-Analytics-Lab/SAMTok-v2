@@ -192,8 +192,14 @@ def main(argv: list[str] | None = None) -> None:
         ).load()
         _infer_regc(args, runner)
 
-    if args.mode in ("score", "both"):
+    if args.mode == "score" or (args.mode == "both" and args.judge_model):
         _score_regc(args)
+    elif args.mode == "both":
+        print(
+            f"[regc] predictions written to {args.out_dir}; scoring needs an LLM judge: rerun with --mode score "
+            "--judge-model meta-llama/Llama-3.1-8B-Instruct (or set EVAL_JUDGE_MODEL)",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

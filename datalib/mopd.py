@@ -49,7 +49,8 @@ def convert_record(
     *,
     index: int,
     image_root=None,
-    max_pixels: int = 1605632,
+    min_pixels: int = 4096,
+    max_pixels: int = 2097152,
     image_mode: str = "files",
 ) -> dict:
     domain = row.get("data_source")
@@ -76,7 +77,7 @@ def convert_record(
         "teacher_key": TEACHERS[domain],
         "prompt": messages,
         "images": [
-            {"image": image_uri(im, image_root, image_mode), "min_pixels": 3136, "max_pixels": max_pixels}
+            {"image": image_uri(im, image_root, image_mode), "min_pixels": min_pixels, "max_pixels": max_pixels}
             for im in images
         ],
         "reward_model": {"style": "rule", "ground_truth": target},

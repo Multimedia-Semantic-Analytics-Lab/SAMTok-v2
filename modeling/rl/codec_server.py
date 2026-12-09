@@ -225,7 +225,6 @@ class CodecService:
     def decode(self, uid: str, codes_list: list[tuple[int, ...]]) -> list[np.ndarray]:
         """Decode unique code tuples for a single image into boolean masks at ``(H, W)``."""
         torch = self.torch
-        import torch.nn.functional as F
 
         row = self.rows[uid]
         pv = self._image_tensor(uid)[None].to(self.device)
@@ -233,12 +232,9 @@ class CodecService:
         chunks = []
         with torch.no_grad():
             for start in range(0, cc.shape[0], self.chunk_size):
-                logits = self.tok.decode(pv, [cc[start : start + self.chunk_size]])[0]
-                chunks.append(logits.float())
-            logits = F.interpolate(
-                torch.cat(chunks, dim=0).unsqueeze(1), size=(row["H"], row["W"]), mode="bilinear", align_corners=False
-            ).squeeze(1)
-        return list((logits > 0).cpu().numpy())
+                logits = self.tok.decode(pv, [cc[start : start + self.chunk_size]], output_size=(row["H"], row["W"]))[0]
+                chunks.append(logits)
+        return list((torch.cat(chunks, dim=0) > 0).cpu().numpy())
 
     def score_batch(self, items: list[tuple[str, str]]) -> list[dict]:
         """Score a batch of ``(uid, response_text)`` pairs."""

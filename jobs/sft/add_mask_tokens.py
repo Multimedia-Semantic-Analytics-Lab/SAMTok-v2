@@ -18,8 +18,6 @@ import os
 import sys
 
 import torch
-from tokenizers import AddedToken
-from transformers import AutoModelForImageTextToText, AutoProcessor, GenerationConfig
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
@@ -56,6 +54,9 @@ def main() -> None:
     parser.add_argument("--reinit", action="store_true", help="the tokens already exist: only re-draw their rows")
     args = parser.parse_args()
 
+    from tokenizers import AddedToken
+    from transformers import AutoModelForImageTextToText, AutoProcessor, GenerationConfig
+
     tokens = mask_vocab(args.codebook_size, args.codebook_depth)
     processor = AutoProcessor.from_pretrained(args.src)
     tokenizer = processor.tokenizer
@@ -82,7 +83,7 @@ def main() -> None:
     eos = [eos] if isinstance(eos, int) else list(eos or [])
     if im_end not in eos:
         model.generation_config = GenerationConfig(
-            bos_token_id=eot, pad_token_id=eot, eos_token_id=[im_end, eot], do_sample=True, temperature=1.0, top_p=0.95, top_k=20
+            bos_token_id=eot, pad_token_id=eot, eos_token_id=[im_end, eot]
         )
 
     os.makedirs(args.dst, exist_ok=True)

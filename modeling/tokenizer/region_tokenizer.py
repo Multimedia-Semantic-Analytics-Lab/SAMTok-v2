@@ -209,10 +209,69 @@ class RegionTokenizer(PreTrainedModel):
 
     @torch.no_grad()
     @torch.autocast("cuda", dtype=torch.bfloat16)
-    def decode(self, pixel_values: torch.Tensor, codes: list[torch.Tensor]) -> list[torch.Tensor]:
-        """Mask logits at the input resolution, per image, from per-image codes (N_i, codebook_depth)."""
-        states = self._image_states(pixel_values, [c.shape[0] for c in codes])
-        embeds = self._dequantize(self.quantizer.embed_code(torch.cat(list(codes), dim=0)))
-        logits = self.model.decode_masks(states, embeds)
-        logits = F.interpolate(logits.unsqueeze(1).float(), size=pixel_values.shape[-2:], mode="bilinear", align_corners=False)
-        return list(logits.squeeze(1).split([c.shape[0] for c in codes]))
+    def encode_prompts(
+        self,
+        pixel_values: torch.Tensor,
+        masks: Optional[torch.Tensor] = None,
+        boxes: Optional[torch.Tensor] = None,
+        points: Optional[torch.Tensor] = None,
+        point_labels: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Codes (N, codebook_depth) of N regions of one image, each given by any combination of prompts.
+
+        pixel_values: (1, 3, H, W) uint8; masks: (N, H', W') bool at any resolution; boxes: (N, 4) normalized
+        xyxy; points: (N, P, 2) normalized xy with point_labels (N, P), 1 = foreground point, -1 = padding
+        (default: all 1). A prompt type left as None is replaced by its learned absent token.
+        """
+        given = [p for p in (masks, boxes, points) if p is not None]
+        if not given:
+            raise ValueError("encode_prompts needs at least one of masks, boxes or points")
+        n = given[0].shape[0]
+        device = pixel_values.device
+        states = self._image_states(pixel_values, [n])
+        if boxes is None:
+            boxes, boxes_valid = torch.zeros(n, 4, device=device), torch.zeros(n, dtype=torch.bool, device=device)
+        else:
+            boxes, boxes_valid = boxes.float(), torch.ones(n, dtype=torch.bool, device=device)
+        if points is not None:
+            points = points.float()
+            if point_labels is None:
+                point_labels = torch.ones(points.shape[:2], dtype=torch.long, device=device)
+        region_embeds = self.model.encode_region_inputs(
+            states,
+            mask_prompts=self.model.mask_prompts([masks]) if masks is not None else None,
+            boxes=boxes,
+            boxes_valid=boxes_valid,
+            points=points,
+            point_labels=point_labels,
+        )
+        return self._quantize(region_embeds, freeze_codebook=True)[2]
+
+    @torch.no_grad()
+    def decode(
+        self,
+        pixel_values: torch.Tensor,
+        codes: list[torch.Tensor],
+        output_size: Optional[tuple[int, int]] = None,
+        chunk_size: int = 16,
+    ) -> list[torch.Tensor]:
+        """Mask logits per image from per-image codes (N_i, codebook_depth), bilinearly resized from the decoder's
+        256 x 256 output to ``output_size`` (H, W), by default the input resolution.
+
+        Only SAM2 runs in bfloat16; the code embedding and its projection stay in float32. Regions are decoded in
+        chunks of ``chunk_size``, the most the SAM2 attention kernels accept in one batch."""
+        images = torch.stack([self.model.preprocess_image(pv) for pv in pixel_values])
+        image_states = self.model.get_sam2_embeddings(images)
+        size = output_size or pixel_values.shape[-2:]
+        results = []
+        for i, image_codes in enumerate(codes):
+            chunks = [torch.empty(0, *size, device=pixel_values.device)]
+            for start in range(0, image_codes.shape[0], chunk_size):
+                chunk = image_codes[start : start + chunk_size]
+                states = {"feat_sizes": image_states["feat_sizes"]}
+                for key in ("current_vision_feats", "current_vision_pos_embeds"):
+                    states[key] = [f[:, i : i + 1].repeat(1, chunk.shape[0], 1) for f in image_states[key]]
+                logits = self.model.decode_masks(states, self._dequantize(self.quantizer.embed_code(chunk)))
+                chunks.append(F.interpolate(logits.unsqueeze(1).float(), size=size, mode="bilinear", align_corners=False).squeeze(1))
+            results.append(torch.cat(chunks))
+        return results

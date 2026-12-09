@@ -10,7 +10,7 @@ from typing import Any, Sequence
 import numpy as np
 from pycocotools import mask as mask_utils
 
-from datalib.mask_tokens import MT_END, MT_START, text_to_codes
+from datalib.mask_tokens import MT_END, MT_START
 
 _MT_CODE_RE = re.compile(r"<\|mt_(\d{4})\|>")
 _MT_PAIR_RE = re.compile(
@@ -145,16 +145,12 @@ def extract_mask_codes(
     *,
     single: bool = False,
 ) -> list[list[int]]:
-    """Parse per-mask RVQ code groups from ``text``.
+    """Parse per-mask RVQ code groups from ``text`` as in the paper's segmentation evaluation.
 
-    Well-formed ``<|mt_start|><|mt_XXXX|><|mt_YYYY|><|mt_end|>`` spans are parsed directly via
-    :func:`datalib.mask_tokens.text_to_codes`. If none are found (e.g. a slightly malformed group),
-    falls back to token-level remapping matching the official segmentation evaluation protocol.
+    ``single=True`` (RES, Re-RES, MRRS) returns one group in which each depth takes the last code of that
+    depth in ``text``. Otherwise (GRES) every ``codebook_depth`` consecutive codes form a group, after
+    repairing truncated or overlong groups when the code count does not divide evenly.
     """
-    codes = text_to_codes(text, codebook_size=codebook_size, codebook_depth=codebook_depth)
-    if codes:
-        return codes[:1] if single else codes
-
     raw_ids = [int(x) for x in _MT_CODE_RE.findall(text)]
     if not raw_ids:
         return []

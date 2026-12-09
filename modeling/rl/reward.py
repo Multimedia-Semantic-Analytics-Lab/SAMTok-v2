@@ -50,6 +50,10 @@ def _gres_mode() -> str:
     return mode
 
 
+def _reward_think() -> bool:
+    return os.environ.get("SAMTOK_REWARD_THINK", "0") == "1"
+
+
 def _post(uid: str, text: str, url: str | None = None) -> dict:
     endpoint = url or _codec_url()
     body = json.dumps({"items": [{"uid": uid, "text": text}]}).encode()
@@ -65,12 +69,18 @@ def _post(uid: str, text: str, url: str | None = None) -> dict:
     raise AssertionError("unreachable")
 
 
-def answer_text(text: str) -> str:
-    """Strip end tokens and any preceding closed ``<think>...</think>`` block."""
+def answer_text(text: str, *, think: bool = False) -> str:
+    """Strip end tokens and any preceding closed ``<think>...</think>`` block.
+
+    When ``think=True`` (adaptive-thinking rollouts), an unclosed thinking block has no valid answer
+    and returns ``""``, matching ``modeling.rl.codec_server.answer_body``.
+    """
     for end in _END_TOKENS:
         text = text.split(end, 1)[0]
     if "</think>" in text:
-        text = text.rsplit("</think>", 1)[-1]
+        return text.rsplit("</think>", 1)[-1].strip()
+    if think:
+        return ""
     return text.strip()
 
 
@@ -93,6 +103,7 @@ def score_from(
     res_mode: str | None = None,
     gres_mode: str | None = None,
     format_penalty: float | None = None,
+    think: bool | None = None,
 ) -> dict[str, float]:
     """Pure CPU-testable scorer: codec-server result + row metadata -> flat reward dict."""
     iou = float(result["iou"])
@@ -100,6 +111,7 @@ def score_from(
     penalty = _format_penalty() if format_penalty is None else float(format_penalty)
     r_mode = _res_mode() if res_mode is None else res_mode
     g_mode = _gres_mode() if gres_mode is None else gres_mode
+    use_think = _reward_think() if think is None else bool(think)
 
     out: dict[str, float] = {
         "iou": iou,
@@ -115,7 +127,7 @@ def score_from(
     }
     if kind == "gres":
         if no_target:
-            exact = answer_text(text) == NO_TARGET_ANSWER
+            exact = answer_text(text, think=use_think) == NO_TARGET_ANSWER
             ok = exact and bool(result.get("pred_empty")) and n_blocks == 0
             out.update(score=1.0 if ok else 0.0, is_gres_nt=1.0, format_ok=float(exact), hit=float(ok))
         else:

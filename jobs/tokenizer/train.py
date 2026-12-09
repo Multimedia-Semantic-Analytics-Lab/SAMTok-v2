@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Train the SAMTok-v2 object tokenizer.
 
-    python -m torch.distributed.run --nproc-per-node=8 jobs/tokenizer/train.py \
+    # Single node (8 GPUs, batch_size=16 -> GBS 128; paper GBS 1,024 uses 8 nodes x 8 GPUs = 64 GPUs)
+    python -m torch.distributed.run --nnodes=8 --nproc-per-node=8 jobs/tokenizer/train.py \
         --config jobs/tokenizer/t2d2k2048.yaml checkpoint.output_dir=<dir>
 
 Any config value can be overridden with ``key=value`` arguments (dotted keys, list items by index).
+Note: this script does not accumulate gradients; GBS = world_size * training.batch_size.
 """
 
 from __future__ import annotations
@@ -25,19 +27,19 @@ import torch
 import torch.distributed as dist
 import yaml
 from omegaconf import OmegaConf
-from safetensors.torch import load_file
 from torch.utils.data import ConcatDataset, DataLoader, DistributedSampler
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from datalib.dense_label import DenseLabelDataset, collate  # noqa: E402
-from modeling.tokenizer import RegionTokenizer, RegionTokenizerConfig, SAM2v3Config  # noqa: E402
-from modeling.tokenizer.region_tokenizer import PROMPTS  # noqa: E402
 
+PROMPTS = ("mask", "box", "point")
 logger = logging.getLogger("tokenizer")
 
 
-def build_model(cfg) -> RegionTokenizer:
+def build_model(cfg):
+    from safetensors.torch import load_file
+    from modeling.tokenizer import RegionTokenizer, RegionTokenizerConfig, SAM2v3Config
     m = cfg.model
     config = RegionTokenizerConfig(
         sam2_config=SAM2v3Config(
@@ -198,6 +200,8 @@ class Trainer:
     def _resume(self) -> None:
         if not self.cfg.checkpoint.auto_resume or not (ckpts := self._checkpoints()):
             return
+        from safetensors.torch import load_file
+
         path = ckpts[-1]
         self.module.load_state_dict(load_file(os.path.join(path, "model.safetensors")), strict=False)
         state = torch.load(os.path.join(path, "training_state.pt"), map_location="cpu", weights_only=False)

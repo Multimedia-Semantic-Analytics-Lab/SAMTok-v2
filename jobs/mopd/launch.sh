@@ -44,8 +44,10 @@ ROLLOUT_ENFORCE_EAGER=${ROLLOUT_ENFORCE_EAGER:-True}
 TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE:-32}
 PPO_MINI_BATCH_SIZE=${PPO_MINI_BATCH_SIZE:-32}
 MAX_PROMPT_LENGTH=${MAX_PROMPT_LENGTH:-1024}
-MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-1024}
+MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-2048}
 MAX_MODEL_LEN=${MAX_MODEL_LEN:-$(( MAX_PROMPT_LENGTH + MAX_RESPONSE_LENGTH + 1 ))}
+MIN_PIXELS=${MIN_PIXELS:-4096}
+MAX_PIXELS=${MAX_PIXELS:-2097152}
 
 ACTOR_LR=${ACTOR_LR:-1e-6}
 PPO_MAX_TOKEN_LEN_PER_GPU=${PPO_MAX_TOKEN_LEN_PER_GPU:-24000}
@@ -151,6 +153,9 @@ DATA=(
     data.truncation='error'
     data.image_key=images
     data.image_patch_size=16
+    ++data.mm_processor_kwargs.size.shortest_edge=${MIN_PIXELS}
+    ++data.mm_processor_kwargs.size.longest_edge=${MAX_PIXELS}
+    ++data.apply_chat_template_kwargs.enable_thinking=False
     data.shuffle=True
 )
 

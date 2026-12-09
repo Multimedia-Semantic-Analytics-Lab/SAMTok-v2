@@ -39,7 +39,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from datalib.grounded_caption import build_example, referenced_objects  # noqa: E402
 from datalib.image_pool import KeyedImagePool  # noqa: E402
 from datalib.tfrecords import ForkSafeReader  # noqa: E402
-from modeling.tokenizer import RegionTokenizer  # noqa: E402
 
 EXCLUSIONS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "datalib", "exclusions"))
 
@@ -54,6 +53,18 @@ def feature_bytes(record, name: str):
 def image_key(fmt: str, key: str) -> str:
     """``fmt`` with ``{key}`` (the annotation key) and ``{id}`` (its last ``_``-separated part)."""
     return fmt.format(key=key, id=key.rsplit("_", 1)[-1])
+
+
+def is_excluded(key: str, key_format: str, exclude: set[str]) -> bool:
+    """Return True if ``key`` or its formatted image key (with or without extension/prefix) is in ``exclude``."""
+    if not exclude:
+        return False
+    candidates: set[str] = set()
+    for ref in (key, image_key(key_format, key)):
+        base = os.path.basename(ref)
+        stem = os.path.splitext(base)[0]
+        candidates.update((ref, base, stem, stem.rsplit("_", 1)[-1]))
+    return bool(candidates & exclude)
 
 
 class AnnotationShard(Dataset):
@@ -119,6 +130,8 @@ def main() -> None:
     exclude = {key for path in lists for key in open(path).read().split()}
     print(f"[rank {rank}] leaving out {len(exclude)} benchmark keys from {len(lists)} lists", flush=True)
 
+    from modeling.tokenizer import RegionTokenizer
+
     tokenizer = RegionTokenizer.load(args.tokenizer, args.sam2_checkpoint).cuda().eval()
     codebook_size = tokenizer.config.codebook_size
     annotations = ForkSafeReader(args.annotations)
@@ -131,7 +144,7 @@ def main() -> None:
         part = f"{args.out}/parts/{os.path.basename(shard)}.jsonl"
         if os.path.exists(part):
             continue
-        keys = [k for k in sorted(keys) if not ({k, image_key(args.image_key, k), k.rsplit("_", 1)[-1]} & exclude)]
+        keys = [k for k in sorted(keys) if not is_excluded(k, args.image_key, exclude)]
         if args.max_images_per_shard:
             keys = keys[: args.max_images_per_shard]
         loader = DataLoader(

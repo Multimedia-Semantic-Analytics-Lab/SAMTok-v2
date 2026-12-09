@@ -89,7 +89,8 @@ def build_record(
     index: int,
     image_root: Path | None,
     image_mode: str,
-    max_pixels: int,
+    min_pixels: int = 4096,
+    max_pixels: int = 2097152,
 ) -> tuple[dict, dict]:
     uri = image_uri(row["image"], image_root=image_root, image_mode=image_mode)
     prompt = _make_prompt(row, kind)
@@ -103,7 +104,7 @@ def build_record(
     parquet_row = {
         "data_source": data_source,
         "prompt": prompt,
-        "images": [{"image": uri, "min_pixels": 3136, "max_pixels": max_pixels}],
+        "images": [{"image": uri, "min_pixels": min_pixels, "max_pixels": max_pixels}],
         "reward_model": {"style": "rule", "ground_truth": uid},
         "extra_info": {
             "uid": uid,
@@ -137,7 +138,8 @@ def main() -> None:
     parser.add_argument("--mix", default="8,6,6,12", help="Per-step counts: RES,GRES_pos,GRES_notarget,MRRS")
     parser.add_argument("--image-root", type=Path, default=None)
     parser.add_argument("--image-mode", choices=["files", "keys"], default="keys")
-    parser.add_argument("--max-pixels", type=int, default=1605632)
+    parser.add_argument("--min-pixels", type=int, default=4096)
+    parser.add_argument("--max-pixels", type=int, default=2097152)
     parser.add_argument("--exclude-keys", action="append", default=[])
     parser.add_argument("--no-default-exclusions", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
@@ -185,6 +187,7 @@ def main() -> None:
                 index=len(parquet_rows),
                 image_root=args.image_root,
                 image_mode=args.image_mode,
+                min_pixels=args.min_pixels,
                 max_pixels=args.max_pixels,
             )
             parquet_rows.append(p_row)
