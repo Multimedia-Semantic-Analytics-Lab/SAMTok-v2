@@ -10,7 +10,7 @@ Examples:
 
   # Re-RES (3 validation splits from tfd-utils TFRecords or Hugging Face MSALabPKU/Re-RES)
   python jobs/eval/eval_seg.py --task reres --model MSALabPKU/SAMTok-v2-4B \\
-      --data-dir MSALabPKU/Re-RES --out-dir "$OUT_DIR/reres"
+      --data-dir "$EVAL_DATA_ROOT/rerefer" --out-dir "$OUT_DIR/reres"
 
   # GRES (val, testA, testB)
   python jobs/eval/eval_seg.py --task gres --model MSALabPKU/SAMTok-v2-4B \\

@@ -5,11 +5,11 @@
 Examples:
   # Inference + offline lexical/mask scoring (no API key required)
   python jobs/eval/eval_dgc.py --model MSALabPKU/SAMTok-v2-4B \\
-      --data-dir MSALabPKU/DGC-Bench --out-dir "$OUT_DIR/dgc"
+      --data-dir "$EVAL_DATA_ROOT/dgc" --out-dir "$OUT_DIR/dgc"
 
   # Full paper scoring with an OpenAI-compatible LLM judge (synonymy + coverage + correctness)
   OPENAI_API_KEY=... OPENAI_BASE_URL=... \\
-  python jobs/eval/eval_dgc.py --mode score --data-dir MSALabPKU/DGC-Bench \\
+  python jobs/eval/eval_dgc.py --mode score --data-dir "$EVAL_DATA_ROOT/dgc" \\
       --out-dir "$OUT_DIR/dgc" --use-judge --judge-model mistral-medium-latest
 """
 
@@ -48,12 +48,7 @@ def _resolve_subsets(subset_arg: str) -> list[str]:
 
 
 def _infer_subset(args: argparse.Namespace, runner: SamtokEvalRunner, subset: str) -> None:
-    refs, load_image = load_dgc_references(
-        args.data_dir,
-        subset,
-        image_dir=args.image_dir,
-        image_tfrecord=args.image_tfrecord,
-    )
+    refs, load_image = load_dgc_references(args.data_dir, subset)
     image_ids = shard_items(list(refs.keys()), args.shard, limit=args.limit)
     out_dir = Path(args.out_dir) / subset
     fh, done, _ = open_shard_writer(out_dir, args.shard, id_field="image_id")
@@ -120,12 +115,7 @@ def _score_subsets(args: argparse.Namespace, subsets: list[str]) -> dict[str, An
         if not preds_list:
             continue
         preds = {str(r["image_id"]): r for r in preds_list}
-        refs, _ = load_dgc_references(
-            args.data_dir,
-            subset,
-            image_dir=args.image_dir,
-            image_tfrecord=args.image_tfrecord,
-        )
+        refs, _ = load_dgc_references(args.data_dir, subset)
         if args.limit > 0:
             limited_ids = list(refs.keys())[: args.limit]
             refs = {k: refs[k] for k in limited_ids}
@@ -174,8 +164,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sam2-checkpoint", default=os.environ.get("SAM2_CKPT_PATH") or None)
     parser.add_argument("--data-dir", required=True,
                         help="Local DGC-Bench dir/JSONL/parquet or HF repo ID (e.g. MSALabPKU/DGC-Bench)")
-    parser.add_argument("--image-dir", default=None, help="Optional directory containing <image_id>.jpg")
-    parser.add_argument("--image-tfrecord", default=None, help="Optional keyed image TFRecord glob")
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--prompt", default=None, help="Override DGC generation prompt")
     parser.add_argument("--shard", default="0/1")
@@ -210,9 +198,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.dry_run:
         counts: dict[str, int] = {}
         for subset in subsets:
-            refs, _ = load_dgc_references(
-                args.data_dir, subset, image_dir=args.image_dir, image_tfrecord=args.image_tfrecord
-            )
+            refs, _ = load_dgc_references(args.data_dir, subset)
             counts[subset] = len(shard_items(list(refs.keys()), args.shard, limit=args.limit))
         print(
             json.dumps(
