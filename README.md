@@ -2,7 +2,7 @@
 
 **SAMTok Team: ByteDance, UC Merced, PKU, WHU**
 
-[🌐 Project Page](https://samtok-v2.harboryuan.workers.dev/) · [📂 GitHub](https://github.com/Multimedia-Semantic-Analytics-Lab/SAMTok-v2) · [📜 Paper](https://arxiv.org/abs/XXXX.XXXXX) · [🤗 Collection](https://huggingface.co/collections/MSALabPKU/samtok-v2-6b1752ff172c86ff9f674555) · [📓 Demo Notebook](notebooks/demo.ipynb)
+[🌐 Project Page](https://samtok-v2.harboryuan.workers.dev/) · [📂 GitHub](https://github.com/Multimedia-Semantic-Analytics-Lab/SAMTok-v2) · [📜 Paper](https://arxiv.org/abs/2612.14240) · [🤗 Collection](https://huggingface.co/collections/MSALabPKU/samtok-v2-6b1752ff172c86ff9f674555) · [📓 Demo Notebook](notebooks/demo.ipynb)
 
 ![SAMTok-v2 overview](https://samtok-v2.harboryuan.workers.dev/img/teaser.webp)
 
@@ -197,7 +197,7 @@ SAMTok-v2 builds on [SAMTok](https://github.com/bytedance/Sa2VA/tree/main/projec
              Wang, Jiacong and Shi, Qingyu and Gong, Dengxian and Hu, Zhengdong and
              Wu, Yuanzheng and Wang, Zhuochen and Peng, Bingyue and
              Yang, Ming-Hsuan and Li, Xiangtai},
-  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  journal = {arXiv preprint arXiv:2612.14240},
   year    = {2026}
 }
 ```
