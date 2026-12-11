@@ -34,9 +34,9 @@ inference = [
 # Benchmark evaluation with jobs/eval (`pip install -e ".[inference,eval]"`).
 eval = [
     "pycocotools",
-    "tfd-utils>=1.3.0",  # Re-RES and DGC-Bench images stored as keyed TFRecords
+    "tfd-utils>=1.3.0",  # Re-RES and DGC-Bench ship as keyed TFRecords (annotation + image per record)
     "crc32c",
-    "datasets",  # benchmarks loaded from the Hugging Face Hub
+    "huggingface_hub",  # `hf download` for the released benchmark repositories
 ]
 # Object tokenizer training and mask encoding (SAM2 from the third_parts/sam2 submodule).
 tokenizer = [

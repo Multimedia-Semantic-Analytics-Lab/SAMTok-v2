@@ -91,7 +91,7 @@ for phase in $PHASES; do
         --task res --mode score --out-dir "${OUT_DIR}/res"
       ;;
     reres)
-      RERES_SOURCE="${RERES_SOURCE:-MSALabPKU/Re-RES}"
+      RERES_SOURCE="${RERES_SOURCE:-${EVAL_DATA_ROOT}/rerefer}"
       run_sharded "${REPO_ROOT}/jobs/eval/eval_seg.py" \
         --task reres --mode infer --model "$MODEL" --codec "$CODEC" --protocol "$PROTOCOL" \
         --data-dir "$RERES_SOURCE" --out-dir "${OUT_DIR}/reres"
@@ -113,7 +113,7 @@ for phase in $PHASES; do
         --task mrrs --mode score --out-dir "${OUT_DIR}/mrrs"
       ;;
     dgc)
-      DGC_SOURCE="${DGC_SOURCE:-MSALabPKU/DGC-Bench}"
+      DGC_SOURCE="${DGC_SOURCE:-${EVAL_DATA_ROOT}/dgc}"
       run_sharded "${REPO_ROOT}/jobs/eval/eval_dgc.py" \
         --mode infer --model "$MODEL" --codec "$CODEC" \
         --data-dir "$DGC_SOURCE" --out-dir "${OUT_DIR}/dgc"

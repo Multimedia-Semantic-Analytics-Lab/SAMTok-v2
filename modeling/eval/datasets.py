@@ -163,15 +163,6 @@ def _read_parquet_rows(path: Path) -> list[dict[str, Any]]:
         return pd.read_parquet(path).to_dict(orient="records")
 
 
-def _looks_like_hf_repo(source: str) -> bool:
-    return (
-        "/" in source
-        and not os.path.exists(source)
-        and not any(ch in source for ch in "*?[]")
-        and "::" not in source
-    )
-
-
 def _decode_embedded_image(value: Any) -> Image.Image:
     if isinstance(value, Image.Image):
         return value.convert("RGB")
@@ -344,29 +335,21 @@ def _flatten_reres_record(
     return out
 
 
-def _find_reres_local_source(data_dir: Path, dataset: str) -> tuple[str, Path]:
-    """Return ``(kind, path)`` for a local Re-RES dataset directory or explicit file."""
+def _find_reres_tfrecord(data_dir: Path, dataset: str) -> Path:
+    """Return the keyed TFRecord holding Re-RES ``dataset`` (``refcoco``/``refcoco+``/``refcocog``).
+
+    ``data_dir`` is a local download of https://huggingface.co/datasets/MSALabPKU/Re-RES, so the
+    expected file name is ``<dataset>_val.tfrecord``; an explicit file path is also accepted.
+    """
     if data_dir.is_file():
-        suf = data_dir.suffix.lower()
-        if suf == ".tfrecord":
-            return "tfrecord", data_dir
-        if suf == ".parquet":
-            return "parquet", data_dir
-        return "jsonl", data_dir
-    for name, kind in (
-        (f"{dataset}_val.tfrecord", "tfrecord"),
-        (f"{dataset}.tfrecord", "tfrecord"),
-        (f"{dataset}_val.parquet", "parquet"),
-        (f"{dataset}.parquet", "parquet"),
-        (f"{dataset}_val.jsonl", "jsonl"),
-        (f"{dataset}_val.json", "jsonl"),
-        (f"{dataset}.jsonl", "jsonl"),
-    ):
+        return data_dir
+    for name in (f"{dataset}_val.tfrecord", f"{dataset}.tfrecord"):
         cand = data_dir / name
         if cand.is_file():
-            return kind, cand
+            return cand
     raise FileNotFoundError(
-        f"Could not find Re-RES {dataset} TFRecord/parquet/JSONL under {data_dir}"
+        f"Re-RES {dataset} TFRecord not found under {data_dir}; download the dataset first:\n"
+        "  hf download MSALabPKU/Re-RES --repo-type dataset --local-dir <data_dir>"
     )
 
 
@@ -380,15 +363,15 @@ def load_reres_samples(
     drop_unfixable: bool = True,
     protocol: str = "v2",
 ) -> tuple[list[dict[str, Any]], ReResImageStore]:
-    """Load Re-RES samples and their image store from TFRecord, JSONL/parquet, or HF Hub.
+    """Load Re-RES samples and their image store from the released keyed TFRecords.
 
     Defaults match Appendix C.2 of the paper: ``caption="after"``, ``mask_source="coconut"``,
     ``drop_unfixable=True`` (21,702 expressions across RefCOCO / RefCOCO+ / RefCOCOg val).
     """
+    from datalib.tfrecords import open_tfrecords
+
     src_str = str(source)
     if "::" in src_str or any(ch in src_str for ch in "*?[]"):
-        from datalib.tfrecords import open_tfrecords
-
         reader = open_tfrecords(src_str, key_feature_name="key")
         samples: list[dict[str, Any]] = []
         for key in reader.index.keys():
@@ -406,70 +389,15 @@ def load_reres_samples(
             )
         return samples, ReResImageStore(tfrecord_spec=src_str)
 
-    if _looks_like_hf_repo(src_str):
-        from datasets import load_dataset  # type: ignore[import-not-found]
-
-        split_name = dataset.replace("+", "plus")
-        try:
-            ds = load_dataset(src_str, split=split_name)
-        except Exception:
-            ds = load_dataset(src_str, name=dataset, split="validation")
-        samples = []
-        embedded: dict[str, Any] = {}
-        for idx, row in enumerate(ds):
-            row_dict = dict(row)
-            key = str(row_dict.get("key", row_dict.get("image_id", idx)))
-            image = row_dict.get("image")
-            if isinstance(image, str):  # a COCO file name, resolved against --image-dir
-                embedded[key] = _resolve_image_path(image, image_dir)
-            elif image is not None:
-                embedded[key] = image
-            samples.extend(
-                _flatten_reres_record(
-                    row_dict,
-                    key=key,
-                    caption=caption,
-                    mask_source=mask_source,
-                    drop_unfixable=drop_unfixable,
-                    protocol=protocol,
-                )
-            )
-        return samples, ReResImageStore(image_dir=image_dir, embedded=embedded)
-
-    kind, path = _find_reres_local_source(Path(src_str), dataset)
-    if kind == "tfrecord":
-        from datalib.tfrecords import open_tfrecords
-
-        spec = str(path)
-        reader = open_tfrecords(spec, key_feature_name="key")
-        samples = []
-        for key in reader.index.keys():
-            rec = reader.get_record(key)
-            ann = json.loads(_extract_tfd_bytes(rec, "json").decode("utf-8"))
-            samples.extend(
-                _flatten_reres_record(
-                    ann,
-                    key=key,
-                    caption=caption,
-                    mask_source=mask_source,
-                    drop_unfixable=drop_unfixable,
-                    protocol=protocol,
-                )
-            )
-        return samples, ReResImageStore(tfrecord_spec=spec)
-
-    rows = _read_parquet_rows(path) if kind == "parquet" else _read_json_or_jsonl(path)
+    spec = str(_find_reres_tfrecord(Path(src_str), dataset))
+    reader = open_tfrecords(spec, key_feature_name="key")
     samples = []
-    embedded = {}
-    for idx, row in enumerate(rows):
-        key = str(row.get("key", row.get("image_path", row.get("image", idx))))
-        if isinstance(row.get("image"), (bytes, bytearray, dict, Image.Image)):
-            embedded[key] = row["image"]
-        elif row.get("image_bytes") is not None:
-            embedded[key] = row["image_bytes"]
+    for key in reader.index.keys():
+        rec = reader.get_record(key)
+        ann = json.loads(_extract_tfd_bytes(rec, "json").decode("utf-8"))
         samples.extend(
             _flatten_reres_record(
-                row,
+                ann,
                 key=key,
                 caption=caption,
                 mask_source=mask_source,
@@ -477,7 +405,7 @@ def load_reres_samples(
                 protocol=protocol,
             )
         )
-    return samples, ReResImageStore(image_dir=image_dir, embedded=embedded)
+    return samples, ReResImageStore(tfrecord_spec=spec)
 
 
 # --------------------------------------------------------------------------- GRES
@@ -554,72 +482,54 @@ def load_mrrs_samples(
 # --------------------------------------------------------------------------- DGC-Bench
 
 
-def _find_dgc_local_file(data_dir: Path, subset: str) -> Path:
+def _find_dgc_tfrecord(data_dir: Path, subset: str) -> Path:
+    """Return the keyed TFRecord holding DGC-Bench ``subset`` (``sa1b`` or ``coco``).
+
+    ``data_dir`` is a local download of https://huggingface.co/datasets/MSALabPKU/DGC-Bench, where
+    each record carries both the annotation (feature ``json``) and the image (feature ``image``);
+    an explicit file path is also accepted.
+    """
     if data_dir.is_file():
         return data_dir
-    candidates = [
-        data_dir / subset / ("aligned.jsonl" if subset == "sa1b" else "aligned_coco.jsonl"),
-        data_dir / subset / "aligned.jsonl",
-        data_dir / f"{subset}.jsonl",
-        data_dir / f"{subset}.parquet",
-        data_dir / f"aligned_{subset}.jsonl",
-    ]
-    found = next((p for p in candidates if p.is_file()), None)
-    if found is None:
-        raise FileNotFoundError(f"DGC-Bench {subset} annotations not found under {data_dir}")
-    return found
+    cand = data_dir / f"{subset}.tfrecord"
+    if cand.is_file():
+        return cand
+    raise FileNotFoundError(
+        f"DGC-Bench {subset} TFRecord not found under {data_dir}; download the dataset first:\n"
+        "  hf download MSALabPKU/DGC-Bench --repo-type dataset --local-dir <data_dir>"
+    )
 
 
 def load_dgc_references(
     source: str | Path,
     subset: str,
-    *,
-    image_dir: str | Path | None = None,
-    image_tfrecord: str | None = None,
 ) -> tuple[dict[str, dict[str, Any]], Callable[[str], Image.Image]]:
-    """Load DGC-Bench references and an image loader for ``subset`` (``sa1b`` or ``coco``)."""
-    src_str = str(source)
-    embedded: dict[str, Any] = {}
-    rows: list[dict[str, Any]]
+    """Load DGC-Bench references and an image loader for ``subset`` (``sa1b`` or ``coco``).
 
-    if _looks_like_hf_repo(src_str):
-        from datasets import load_dataset  # type: ignore[import-not-found]
+    Images ship inside the same records as the annotations, so no separate image source is needed.
+    """
+    from datalib.tfrecords import open_tfrecords
 
-        ds = load_dataset(src_str, split=subset)
-        rows = [dict(r) for r in ds]
-    else:
-        path = _find_dgc_local_file(Path(src_str), subset)
-        rows = _read_parquet_rows(path) if path.suffix.lower() == ".parquet" else _read_json_or_jsonl(path)
+    spec = str(_find_dgc_tfrecord(Path(str(source)), subset))
+    reader = open_tfrecords(spec, key_feature_name="key")
 
     refs: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        iid = str(row["image_id"])
-        if isinstance(row.get("image"), (bytes, bytearray, dict, Image.Image)):
-            embedded[iid] = row["image"]
-        refs[iid] = row
+    for key in reader.index.keys():
+        rec = reader.get_record(key)
+        row = json.loads(_extract_tfd_bytes(rec, "json").decode("utf-8"))
+        refs[str(row.get("image_id", key))] = row
 
-    pool = None
-    if image_tfrecord:
-        from datalib.image_pool import KeyedImagePool
-
-        pool = KeyedImagePool([image_tfrecord], image_folder=str(image_dir) if image_dir else None)
+    cache: dict[str, Image.Image] = {}
 
     def load_image(iid: str) -> Image.Image:
-        if iid in embedded:
-            return _decode_embedded_image(embedded[iid])
-        row = refs[iid]
-        if row.get("image_path") and os.path.isfile(str(row["image_path"])):
-            return Image.open(str(row["image_path"])).convert("RGB")
-        if pool is not None:
-            return pool.load(iid)
-        if image_dir is not None:
-            for ext in ("", ".jpg", ".jpeg", ".png"):
-                cand = Path(image_dir) / f"{iid}{ext}"
-                if cand.is_file():
-                    return Image.open(cand).convert("RGB")
-        raise FileNotFoundError(
-            f"Cannot locate image for DGC-Bench id={iid!r}; pass --image-dir or --image-tfrecord"
-        )
+        img = cache.get(iid)
+        if img is None:
+            rec = reader.get_record(iid)
+            if rec is None:
+                raise KeyError(f"DGC-Bench TFRecord key not found: {iid}")
+            img = Image.open(io.BytesIO(_extract_tfd_bytes(rec, "image", "jpg"))).convert("RGB")
+            cache[iid] = img
+        return img
 
     return refs, load_image
 

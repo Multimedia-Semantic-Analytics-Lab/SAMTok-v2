@@ -28,8 +28,20 @@ git clone --recurse-submodules https://github.com/Multimedia-Semantic-Analytics-
 cd SAMTok-v2
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu129  # match your CUDA driver
 pip install -e ".[inference]"
-pip install flash-linear-attention causal-conv1d  # optional fast kernels for Qwen3.5 / Qwen3.8
+pip install flash-linear-attention  # optional fast kernels for Qwen3.5 / Qwen3.8
 ```
+
+`causal-conv1d` is an optional extra kernel. It has no universal wheel on PyPI and building it from
+source needs an `nvcc` whose CUDA version matches the one PyTorch was compiled with, so install the
+prebuilt wheel that matches your CUDA, PyTorch and Python from
+[its releases](https://github.com/Dao-AILab/causal-conv1d/releases) (wheels cover PyTorch 2.6-2.10):
+
+```bash
+pip install https://github.com/Dao-AILab/causal-conv1d/releases/download/v1.7.0/causal_conv1d-1.7.0+cu12torch2.9cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
+```
+
+The object tokenizer loads SAM 2 from the `third_parts/sam2` submodule, so keep `--recurse-submodules`
+in the clone above; a plain clone fails later with `ModuleNotFoundError: No module named 'sam2'`.
 
 ## Getting Started
 
@@ -68,10 +80,13 @@ image = Image.open(io.BytesIO(urllib.request.urlopen(url).read())).convert("RGB"
 # Referring segmentation
 answer = ask(image, "Segment one COCO instance: the cat on the left")
 masks = decode_masks(codec, image, answer)  # (1, H, W) bool
+print(masks.shape, int(masks.sum()), "mask pixels")
 
 # Region captioning
 region = encode_regions(codec, image, masks=masks)[0]
 caption = ask(image, f"Describe the region {region} in detail.", enable_thinking=False, max_new_tokens=512)
+print(region)
+print(caption.strip())
 ```
 
 For point or box inputs to the MLLM, first decode to a mask and re-encode it:
@@ -79,6 +94,8 @@ For point or box inputs to the MLLM, first decode to a mask and re-encode it:
 ```python
 mask = decode_masks(codec, image, encode_regions(codec, image, boxes=[[14, 57, 316, 474]])[0])  # or points=[[[x, y]]]
 region = encode_regions(codec, image, masks=mask)[0]
+print(mask.shape, int(mask.sum()), "mask pixels")
+print(region)
 ```
 
 See the [interactive demo notebook](notebooks/demo.ipynb) (also in [Colab](https://colab.research.google.com/github/Multimedia-Semantic-Analytics-Lab/SAMTok-v2/blob/main/notebooks/demo.ipynb)) for executed visual outputs across RES, GRES, MRRS, DGC, REGC, and VQA, or run the CLI demo:
